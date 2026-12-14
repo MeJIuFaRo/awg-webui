@@ -163,6 +163,10 @@ func (s *webServer) proxy(client *http.Client) http.HandlerFunc {
 		if r.Method != "GET" {
 			log.Printf("%s %d", r.Pattern, resp.StatusCode)
 		}
+		if resp.StatusCode == http.StatusOK && r.Pattern == "POST /api/v1/clients/{id}/profile" {
+			profileResponse(w, resp.Body)
+			return
+		}
 		if r.URL.Path == "/api/v1/status" && resp.StatusCode == 200 {
 			var v object
 			if json.NewDecoder(resp.Body).Decode(&v) != nil {

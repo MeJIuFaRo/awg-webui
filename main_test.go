@@ -106,9 +106,7 @@ func TestLinkAndProfile(t *testing.T) {
 	if bytes.Contains(b, []byte(priv)) || strings.Contains(serverConfig(c, priv, []peer{p}), "I2 =") {
 		t.Fatal("server only or client only value crossed boundary")
 	}
-	if m["qr"] == "" || len(m["vpnQR"].([]string)) == 0 {
-		t.Fatal("missing QR")
-	}
+	checkProfileImages(t, m)
 	p.Enabled = false
 	if strings.Contains(serverConfig(c, priv, []peer{p}), p.Public) {
 		t.Fatal("disabled peer")

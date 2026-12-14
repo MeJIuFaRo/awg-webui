@@ -7,7 +7,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	qr "github.com/skip2/go-qrcode"
 	"net/netip"
 	"sort"
 	"strconv"
@@ -41,34 +40,15 @@ func serverConfig(c config, key string, clients []peer) string {
 	return b.String()
 }
 
-func qrPNG(s string) string {
-	b, e := qr.Encode(s, qr.Low, 720)
-	if e != nil {
-		return ""
-	}
-	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(b)
-}
-
 // Qt qCompress prefixes zlib data with the original length (big endian).
-func connectionLink(payload object) (string, []string) {
+func connectionLink(payload object) string {
 	raw, _ := json.Marshal(payload)
 	var b bytes.Buffer
 	binary.Write(&b, binary.BigEndian, uint32(len(raw)))
 	z, _ := zlib.NewWriterLevel(&b, 8)
 	z.Write(raw)
 	z.Close()
-	series := []string{}
-	data := b.Bytes()
-	const chunk = 850
-	count := (len(data) + chunk - 1) / chunk
-	for i := 0; i < count; i++ {
-		part := data[i*chunk : min(len(data), (i+1)*chunk)]
-		header := binary.BigEndian.AppendUint16(nil, 1984)
-		header = append(header, byte(count), byte(i))
-		header = binary.BigEndian.AppendUint32(header, uint32(len(part)))
-		series = append(series, qrPNG(base64.RawURLEncoding.EncodeToString(append(header, part...))))
-	}
-	return "vpn://" + base64.RawURLEncoding.EncodeToString(data), series
+	return "vpn://" + base64.RawURLEncoding.EncodeToString(b.Bytes())
 }
 
 func profile(c config, serverPub string, p peer) object {
@@ -99,6 +79,6 @@ func profile(c config, serverPub string, p peer) object {
 	}
 	b, _ := json.Marshal(client)
 	server["last_config"] = string(b)
-	link, series := connectionLink(object{"format_version": 1, "description": p.Name, "hostName": c.Host, "dns1": c.DNS, "dns2": c.DNS, "defaultContainer": "amnezia-awg2", "containers": []object{{"container": "amnezia-awg2", "awg": server}}})
-	return object{"config": native, "url": link, "qr": qrPNG(native), "vpnQR": series}
+	link := connectionLink(object{"format_version": 1, "description": p.Name, "hostName": c.Host, "dns1": c.DNS, "dns2": c.DNS, "defaultContainer": "amnezia-awg2", "containers": []object{{"container": "amnezia-awg2", "awg": server}}})
+	return object{"config": native, "url": link}
 }
