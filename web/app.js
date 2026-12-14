@@ -47,7 +47,41 @@ async function start(){
   $('#loading').hidden=false;$('#login').hidden=true;
   try{const data=await api('/status');state.status=data;sample(data);$('#loading').hidden=true;$('#app').hidden=false;updateChrome();navigate();clearInterval(state.timer);state.timer=setInterval(poll,6000);}catch(err){$('#loading').hidden=true;if(!$('#login').hidden)return;showLogin(err.message==='Требуется вход'?'':err.message);}
 }
-function sample(data){const now=Date.now(),rx=Number(data.rx)||0,tx=Number(data.tx)||0;if(state.lastSample){const dt=(now-state.lastSample.time)/1000;if(dt>0&&rx>=state.lastSample.rx&&tx>=state.lastSample.tx){state.history.push({rx:(rx-state.lastSample.rx)/dt,tx:(tx-state.lastSample.tx)/dt});if(state.history.length>36)state.history.shift();}}state.lastSample={rx,tx,time:now};}
+const rateFormat = new Intl.NumberFormat('ru-RU', {maximumFractionDigits: 2});
+const smallRateFormat = new Intl.NumberFormat('ru-RU', {maximumFractionDigits: 5});
+function rateText(mbps) {
+  if (!Number.isFinite(mbps)) return '—';
+  if (mbps > 0 && mbps < 0.00001) return '< 0,00001 Мбит/с';
+  return (mbps < 0.1 ? smallRateFormat : rateFormat).format(mbps)+' Мбит/с';
+}
+
+// The agent reports cumulative bytes for the server side of the tunnel.
+function sample(data, now = performance.now()) {
+  const rx = Number(data.rx), tx = Number(data.tx), uptime = Number(data.uptime);
+  const prev = state.lastSample;
+  if (data.healthy === false || !Number.isFinite(rx) || !Number.isFinite(tx)) {
+    state.lastSample = null;
+    state.history = [];
+    return;
+  }
+  state.lastSample = {rx, tx, uptime, time: now};
+  if (!prev) return;
+  const seconds = (now - prev.time) / 1000;
+  if (seconds <= 0 || seconds > 18 || rx < prev.rx || tx < prev.tx || uptime < prev.uptime) {
+    state.history = [];
+    return;
+  }
+  const toMbps = 8 / (seconds * 1_000_000);
+  state.history.push({rx: (rx - prev.rx) * toMbps, tx: (tx - prev.tx) * toMbps});
+  if (state.history.length > 36) state.history.shift();
+}
+
+function chartStep(peak) {
+  if (peak === 0) return 0.25;
+  const target = Math.max(0.00001, peak / 4);
+  const magnitude = 10 ** Math.floor(Math.log10(target));
+  return [1, 2, 2.5, 3, 4, 5, 6, 8, 10].find(n => n * magnitude >= target) * magnitude;
+}
 async function poll(){if(state.busy)return;state.busy=true;try{const data=await api('/status');state.status=data;sample(data);$('#offline').hidden=true;updateChrome();if(state.page==='overview')updateOverview();if(state.page==='clients')updateClientStats();if(state.page==='settings')updateSettings();}catch(err){if(!$('#app').hidden)$('#offline').hidden=false;}finally{state.busy=false;}}
 function updateChrome(){const s=state.status;if(!s)return;$('#nav-count').textContent=number((s.clients||[]).length);const h=$('#top-health');h.innerHTML=`<span class="status-dot ${s.healthy?'good':'bad'}"></span><span>${s.healthy?'Сервер работает':'Нет соединения'}</span>`;}
 function navigate(){const page=location.hash.slice(1).split('?')[0];state.page=titles[page]?page:'overview';$$('[data-nav]').forEach(n=>n.classList.toggle('active',n.dataset.nav===state.page));$('#top-title').textContent=titles[state.page];if(state.page==='dns'){renderDNSLoading();loadDNS();}else render();window.scrollTo(0,0);}
@@ -58,14 +92,62 @@ function miniClients(){const clients=(state.status.clients||[]).slice(0,4);retur
 function renderOverview(){
   view.innerHTML=head('ВАША ПРИВАТНАЯ СЕТЬ','Всё под контролем','Обзор состояния сети и активности в одном месте.',primary('create-client','Добавить клиента'))+`
     <div class="cards summary-grid" id="summary"></div>
-    <div class="overview-grid"><section class="card panel"><div class="panel-head"><div><h2>Трафик в реальном времени</h2><p>Скорость обмена данными · обновление каждые 6 секунд</p></div><div class="chart-legend"><span><i class="legend-dot"></i>Получено</span><span><i class="legend-dot pink"></i>Отправлено</span></div></div><div class="chart-wrap"><svg class="traffic-chart" viewBox="0 0 600 200" preserveAspectRatio="none" aria-label="График скорости трафика"><path class="chart-grid" d="M0 20H600M0 70H600M0 120H600M0 170H600"/><path class="chart-area" id="chart-area"/><path class="chart-rx" id="chart-rx"/><path class="chart-tx" id="chart-tx"/></svg><div class="chart-empty" id="chart-empty">Собираем первые измерения…</div></div><div class="chart-axis"><span>РАНЬШЕ</span><span>СЕЙЧАС</span></div><div class="chart-foot"><div><small>↓ Получено всего</small><strong id="traffic-rx">—</strong></div><div><small>↑ Отправлено всего</small><strong id="traffic-tx">—</strong></div><div><small>Текущая скорость</small><strong id="traffic-rate">—</strong></div></div></section>
+    <div class="overview-grid"><section class="card panel traffic-panel">
+      <div class="panel-head">
+        <div><h2>Трафик в реальном времени</h2><p>Скорость VPN на сервере · обновление каждые 6 секунд</p></div>
+        <div class="chart-legend">
+          <div><span><i class="legend-dot"></i>Приём</span><strong id="rate-rx">—</strong></div>
+          <div><span><i class="legend-dot pink"></i>Передача</span><strong id="rate-tx">—</strong></div>
+        </div>
+      </div>
+      <div class="chart-unit" aria-hidden="true">Мбит/с</div>
+      <div class="chart-layout">
+        <div class="chart-scale" id="chart-scale" aria-hidden="true"></div>
+        <div class="chart-wrap">
+          <svg class="traffic-chart" viewBox="0 0 600 200" preserveAspectRatio="none" role="img" aria-label="Скорость приёма и передачи VPN в Мбит/с">
+            <path class="chart-grid" d="M0 0H600M0 50H600M0 100H600M0 150H600M0 200H600"/>
+            <path class="chart-area" id="chart-area"/><path class="chart-rx" id="chart-rx"/><path class="chart-tx" id="chart-tx"/>
+          </svg>
+          <i class="chart-point" id="point-rx" hidden></i><i class="chart-point" id="point-tx" hidden></i>
+          <div class="chart-empty" id="chart-empty">Собираем первые измерения…</div>
+        </div>
+        <div class="chart-axis"><span>РАНЬШЕ</span><span>СЕЙЧАС</span></div>
+      </div>
+      <div class="chart-foot">
+        <div><small>↓ Получено всего</small><strong id="traffic-rx">—</strong></div>
+        <div><small>↑ Отправлено всего</small><strong id="traffic-tx">—</strong></div>
+        <div><small>Сумма скоростей</small><strong id="traffic-rate">—</strong></div>
+      </div>
+    </section>
     <section class="card panel signal-card"><div class="panel-head"><div><h2>Состояние сервера</h2><p>Ваша точка доступа</p></div><span class="tiny-label">LIVE</span></div><div class="status-orb">${icon('shield')}</div><div class="connection-title" id="connection-title">—</div><div class="connection-sub" id="connection-sub">—</div><div class="detail-list" id="connection-details"></div></section></div>
     <div class="section-heading"><div><h2>Клиенты сети</h2><p>Последнее состояние ваших подключений</p></div><a class="text-link" href="#clients">Все клиенты →</a></div><div class="card" id="mini-clients"></div>`;
   updateOverview();
 }
 function updateOverview(){const s=state.status;if(!s||!$('#summary'))return;const clients=s.clients||[],active=clients.filter(online).length;$('#summary').innerHTML=metric('Состояние',s.healthy?'В сети':'Недоступен',`<span class="status-dot ${s.healthy?'good':'bad'}"></span> ${s.healthy?'Сервер отвечает':'Проверьте сервер'}`,'activity')+metric('Клиенты',number(clients.length),`<span class="up">${number(active)} в сети</span> · всего ${number(clients.length)}`,'users')+metric('Получено',bytes(s.rx),'Входящий трафик','arrow-down')+metric('Отправлено',bytes(s.tx),'Исходящий трафик','arrow-up');
-  $('#traffic-rx').textContent=bytes(s.rx);$('#traffic-tx').textContent=bytes(s.tx);const last=state.history.at(-1);$('#traffic-rate').textContent=last?bytes(last.rx+last.tx,true):'—';$('#connection-title').textContent=s.healthy?'Соединение активно':'Нет соединения';$('#connection-sub').textContent=s.healthy?'Сервер готов к работе':'Проверьте состояние сервера';$('#connection-details').innerHTML=`<div class="detail-row"><span>Адрес</span><strong>${esc(s.host||'—')}${s.port?':'+esc(s.port):''}</strong></div><div class="detail-row"><span>Время работы</span><strong>${duration(s.uptime)}</strong></div><div class="detail-row"><span>Версия</span><strong>${esc(s.version||'—')}</strong></div>`;$('#mini-clients').innerHTML=miniClients();drawChart();}
-function drawChart(){const data=state.history,empty=$('#chart-empty');if(!empty)return;empty.hidden=data.length<1?false:true;if(!data.length){$('#chart-rx').setAttribute('d','');$('#chart-tx').setAttribute('d','');return;}const max=Math.max(1,...data.flatMap(x=>[x.rx,x.tx]))*1.12;const points=key=>data.map((v,i)=>[data.length===1?600:i*600/(data.length-1),180-Math.min(1,v[key]/max)*155]);const path=p=>p.map(([x,y],i)=>`${i?'L':'M'}${x.toFixed(1)} ${y.toFixed(1)}`).join(' ');const rx=points('rx'),tx=points('tx');$('#chart-rx').setAttribute('d',path(rx));$('#chart-tx').setAttribute('d',path(tx));$('#chart-area').setAttribute('d',`${path(rx)} L600 180 L0 180 Z`);}
+  $('#traffic-rx').textContent=bytes(s.rx);$('#traffic-tx').textContent=bytes(s.tx);$('#connection-title').textContent=s.healthy?'Соединение активно':'Нет соединения';$('#connection-sub').textContent=s.healthy?'Сервер готов к работе':'Проверьте состояние сервера';$('#connection-details').innerHTML=`<div class="detail-row"><span>Адрес</span><strong>${esc(s.host||'—')}${s.port?':'+esc(s.port):''}</strong></div><div class="detail-row"><span>Время работы</span><strong>${duration(s.uptime)}</strong></div><div class="detail-row"><span>Версия</span><strong>${esc(s.version||'—')}</strong></div>`;$('#mini-clients').innerHTML=miniClients();drawChart();}
+function drawChart() {
+  const data = state.history, last = data.at(-1);
+  const step = chartStep(Math.max(0, ...data.flatMap(point => [point.rx, point.tx])));
+  const ceiling = step * 4;
+  $('#chart-scale').innerHTML = [4, 3, 2, 1, 0].map(n =>
+    '<span>'+smallRateFormat.format(n * step)+'</span>'
+  ).join('');
+  $('#chart-empty').hidden = !!last;
+  $('#traffic-rate').textContent = last ? rateText(last.rx + last.tx) : '—';
+  for (const key of ['rx', 'tx']) {
+    const y = point => 200 * (1 - point[key] / ceiling);
+    const line = data.map((point, i) => {
+      const x = data.length === 1 ? 600 : i * 600 / (data.length - 1);
+      return (i ? 'L' : 'M') + x.toFixed(2) + ' ' + y(point).toFixed(2);
+    }).join(' ');
+    $('#rate-'+key).textContent = rateText(last?.[key]);
+    $('#chart-'+key).setAttribute('d', line);
+    const dot = $('#point-'+key);
+    dot.hidden = !last;
+    if (last) dot.style.top = (y(last) / 2)+'%';
+    if (key === 'rx') $('#chart-area').setAttribute('d', data.length > 1 ? line + ' L600 200 L0 200 Z' : '');
+  }
+}
 
 function clientCard(c){return `<article class="client-row" data-client="${esc(c.id)}"><div class="client-main"><span class="avatar">${esc(initials(c.name))}</span><div class="client-ident"><strong>${esc(c.name)}</strong><small>${esc(c.ip||'—')}</small></div></div><div class="client-col handshake-col"><small>Состояние</small><strong data-client-state="${esc(c.id)}">${statusText(c)}</strong></div><div class="client-col traffic-col"><small>Получено / отправлено</small><strong data-client-traffic="${esc(c.id)}">${bytes(c.rx)} / ${bytes(c.tx)}</strong></div><div class="client-col toggles-col"><div class="toggle-group">${toggleHTML(`VPN: ${c.name}`,c.enabled,'client-enabled',c.id)}<span class="toggle-label">VPN<br><b>${c.enabled?'Включён':'Отключён'}</b></span></div><div class="toggle-group">${toggleHTML(`DNS-фильтр: ${c.name}`,c.filter,'client-filter',c.id)}<span class="toggle-label">DNS<br><b>${c.filter?'Фильтр вкл.':'Фильтр выкл.'}</b></span></div></div><div class="client-actions"><button class="small-button" data-action="profile" data-id="${esc(c.id)}" aria-label="Профиль: ${esc(c.name)}" title="Профиль">${icon('qr')}</button><button class="small-button" data-action="edit-client" data-id="${esc(c.id)}" aria-label="Переименовать: ${esc(c.name)}" title="Переименовать">${icon('edit')}</button><button class="small-button" data-action="rotate-client" data-id="${esc(c.id)}" aria-label="Обновить ключи: ${esc(c.name)}" title="Обновить ключи">${icon('refresh')}</button><button class="small-button danger" data-action="delete-client" data-id="${esc(c.id)}" aria-label="Удалить: ${esc(c.name)}" title="Удалить">${icon('trash')}</button></div></article>`;}
 function renderClients(){const all=state.status.clients||[],active=all.filter(online).length;view.innerHTML=head('УПРАВЛЕНИЕ ДОСТУПОМ','Клиенты','Профили устройств и их доступ к вашей сети.',primary('create-client','Добавить клиента'))+`<div class="stats-strip"><div class="card compact-metric"><small>ВСЕГО КЛИЕНТОВ</small><strong>${number(all.length)}</strong></div><div class="card compact-metric"><small>СЕЙЧАС В СЕТИ</small><strong>${number(active)}</strong></div><div class="card compact-metric"><small>DNS-ФИЛЬТР</small><strong>${number(all.filter(c=>c.filter).length)}</strong></div></div><div class="toolbar"><div class="search-wrap">${icon('search')}<input id="client-search" type="search" placeholder="Поиск по имени или IP" value="${esc(state.search)}" aria-label="Поиск клиентов"></div><span class="tiny-label" id="client-found"></span></div><div class="card client-list" id="client-list"></div>`;$('#client-search').addEventListener('input',e=>{state.search=e.target.value;renderClientRows();});renderClientRows();}
@@ -119,7 +201,7 @@ async function checkDNS(e){e.preventDefault();const f=e.currentTarget,button=$('
 
 function editList(item=null){const editing=!!item,mode=editing&&item.url?'url':editing?'text':'url';showModal(editing?'Изменить список':'Добавить список','Поддерживаются URL, текстовый файл и ручной ввод.',`<div class="field"><label for="list-name">Название</label><input id="list-name" name="name" value="${esc(item?.name||'')}" maxlength="120" required placeholder="Например, Реклама"></div><div class="field"><label for="list-source">Источник</label><select id="list-source" name="source"><option value="url" ${mode==='url'?'selected':''}>URL</option><option value="file">Файл</option><option value="text" ${mode==='text'?'selected':''}>Редактор</option></select></div><div class="field source-url"><label for="list-url">URL списка</label><input id="list-url" name="url" type="url" value="${esc(item?.url||'')}" placeholder="https://example.com/hosts.txt"></div><div class="field source-file" hidden><label for="list-file">Текстовый файл</label><input id="list-file" name="file" type="file" accept=".txt,.list,.hosts,text/plain"><small>До 32 МиБ. Содержимое будет загружено на сервер.</small></div><div class="field source-text" hidden><label for="list-text">Домены или hosts</label><textarea id="list-text" name="text" placeholder="example.com&#10;ads.example.org"></textarea><small>${editing?'Сохранённый текст недоступен для просмотра. Введите новый текст, чтобы заменить его; оставьте поле пустым, чтобы сохранить текущий.':'По одному домену или записи hosts в строке.'}</small></div>`,async f=>{const name=f.elements.name.value.trim(),source=f.elements.source.value,payload={name};if(!name)throw new Error('Укажите название списка');if(source==='url'){const url=f.elements.url.value.trim();if(!url)throw new Error('Укажите URL списка');if(!editing||url!==item.url)payload.url=url;}else if(source==='text'){const text=f.elements.text.value;if(!editing&&!text.trim())throw new Error('Введите список доменов');if(text.trim())payload.text=text;}else{const file=f.elements.file.files[0];if(!file)throw new Error('Выберите файл');if(file.size>32*1024*1024)throw new Error('Файл больше 32 МиБ');payload.text=await file.text();if(!payload.text.trim())throw new Error('Файл пуст');}if(!editing){payload.url=payload.url||'';payload.text=payload.text||'';payload.enabled=true;state.dns=await api('/dns/lists','POST',payload);}else state.dns=await api(`/dns/lists/${encodeURIComponent(item.id)}`,'PATCH',payload);renderDNS();toast(editing?'Список сохранён':'Список добавлен');},editing?'Сохранить':'Добавить');
   const form=$('#modal-form',modal),select=form.elements.source;function source(){for(const m of ['url','file','text'])$(`.source-${m}`,form).hidden=select.value!==m;}select.addEventListener('change',source);source();}
-function editRule(item=null){const editing=!!item;showModal(editing?'Изменить маршрут':'Новый маршрут','Для первого совпавшего правила используется указанный резолвер.',`<div class="field"><label for="rule-domain">Домен</label><input id="rule-domain" name="domain" value="${esc(item?.domain||'')}" placeholder="example.com или *.example.com" required><small>Шаблон *.example.com совпадает только с поддоменами.</small></div><label class="checkbox-label"><input name="subdomains" type="checkbox" ${item?.subdomains?'checked':''}> Включая поддомены</label><div class="field"><label for="rule-upstreams">Резолверы</label><textarea id="rule-upstreams" name="upstreams" required placeholder="tls://dns.example.com">${esc((item?.upstreams||[]).join('\n'))}</textarea><small>До 6 адресов, каждый с новой строки. udp:// и tcp:// принимают IP; tls://, https:// и quic:// — IP или домен. Для bootstrap можно добавить ?bootstrap=1.1.1.1.</small></div><label class="checkbox-label"><input name="enabled" type="checkbox" ${!editing||item.enabled?'checked':''}> Правило включено</label>`,async f=>{const domain=f.elements.domain.value.trim(),upstreams=f.elements.upstreams.value.split(/\r?\n/).map(x=>asUpstream(x.trim())).filter(Boolean);if(!domain||!upstreams.length)throw new Error('Укажите домен и хотя бы один резолвер');if(upstreams.length>6)throw new Error('Можно указать не более 6 резолверов');const rule={id:item?.id||'',domain,subdomains:f.elements.subdomains.checked,upstreams,enabled:f.elements.enabled.checked};const rules=editing?state.dns.rules.map(x=>String(x.id)===String(item.id)?rule:x):[...(state.dns.rules||[]),rule];state.dns=await api('/dns/rules','PUT',{rules});renderDNS();toast(editing?'Маршрут сохранён':'Маршрут добавлен');},editing?'Сохранить':'Добавить');}
+function editRule(item=null){const editing=!!item;showModal(editing?'Изменить маршрут':'Новый маршрут','Для первого совпавшего правила используется указанный резолвер.',`<div class="field"><label for="rule-domain">Домен</label><input id="rule-domain" name="domain" value="${esc(item?.domain||'')}" placeholder="example.com" required><small>Шаблон *.example.com совпадает только с поддоменами.</small></div><label class="checkbox-label"><input name="subdomains" type="checkbox" ${item?.subdomains?'checked':''}> Включая поддомены</label><div class="field"><label for="rule-upstreams">Резолверы</label><textarea id="rule-upstreams" name="upstreams" required placeholder="1.1.1.1\nudp://8.8.8.8:53\ntcp://9.9.9.9:53\ntls://dns.google?bootstrap=8.8.8.8\nhttps://cloudflare-dns.com/dns-query\nquic://dns.adguard-dns.com">${esc((item?.upstreams||[]).join('\n'))}</textarea><small>До 6 адресов, каждый с новой строки. udp:// и tcp:// принимают IP; tls://, https:// и quic:// — IP или домен. Для bootstrap можно добавить ?bootstrap=1.1.1.1.</small></div><label class="checkbox-label"><input name="enabled" type="checkbox" ${!editing||item.enabled?'checked':''}> Правило включено</label>`,async f=>{const domain=f.elements.domain.value.trim(),upstreams=f.elements.upstreams.value.split(/\r?\n/).map(x=>asUpstream(x.trim())).filter(Boolean);if(!domain||!upstreams.length)throw new Error('Укажите домен и хотя бы один резолвер');if(upstreams.length>6)throw new Error('Можно указать не более 6 резолверов');const rule={id:item?.id||'',domain,subdomains:f.elements.subdomains.checked,upstreams,enabled:f.elements.enabled.checked};const rules=editing?state.dns.rules.map(x=>String(x.id)===String(item.id)?rule:x):[...(state.dns.rules||[]),rule];state.dns=await api('/dns/rules','PUT',{rules});renderDNS();toast(editing?'Маршрут сохранён':'Маршрут добавлен');},editing?'Сохранить':'Добавить');}
 
 function renderSettings(){view.innerHTML=head('ИНФОРМАЦИЯ О СЕРВЕРЕ','Настройки','Параметры подключения и состояние панели.')+`<div class="settings-grid"><section class="card panel settings-card"><div class="panel-head"><div><h2>Параметры сети</h2><p>Текущая конфигурация сервера</p></div>${icon('globe')}</div><div class="detail-list" id="network-settings"></div></section><section class="card panel settings-card"><div class="panel-head"><div><h2>Безопасность панели</h2><p>TLS и доступ к управлению</p></div>${icon('lock')}</div><div class="detail-list" id="tls-settings"></div></section><section class="card panel settings-card"><div class="panel-head"><div><h2>Управление сервером</h2><p>Применение настроек подключения</p></div>${icon('settings')}</div><div class="notice">Перезапуск может ненадолго прервать активные подключения.</div><div class="button-row" style="margin-top:16px"><button class="button secondary" data-action="restart">${icon('refresh')} Перезапустить AWG</button></div></section><section class="card panel settings-card"><div class="panel-head"><div><h2>О панели</h2><p>Состояние и версия</p></div><span class="server-badge"><span class="status-dot good"></span> AWG</span></div><div class="detail-list" id="about-settings"></div></section></div>`;updateSettings();}
 function updateSettings(){const s=state.status;if(!s||!$('#network-settings'))return;const dns=Array.isArray(s.dns)?s.dns.join(', '):s.dns;$('#network-settings').innerHTML=`<div class="detail-row"><span>Адрес сервера</span><strong>${esc(s.host||'—')}</strong></div><div class="detail-row"><span>Порт</span><strong>${esc(s.port||'—')}</strong></div><div class="detail-row"><span>Подсеть</span><strong>${esc(s.subnet||'—')}</strong></div><div class="detail-row"><span>MTU</span><strong>${esc(s.mtu||'—')}</strong></div><div class="detail-row"><span>DNS</span><strong>${esc(dns||'—')}</strong></div>`;const https=location.protocol==='https:';$('#tls-settings').innerHTML=`<div class="detail-row"><span>Соединение с панелью</span><strong class="${https?'good-text':''}">${https?'HTTPS · защищено':'HTTP'}</strong></div><div class="detail-row"><span>Срок сертификата</span><strong>${when(s.expires)}</strong></div>`;$('#about-settings').innerHTML=`<div class="detail-row"><span>Версия</span><strong>${esc(s.version||'—')}</strong></div><div class="detail-row"><span>Время работы</span><strong>${duration(s.uptime)}</strong></div><div class="detail-row"><span>Статус</span><strong class="${s.healthy?'good-text':''}">${s.healthy?'Работает':'Недоступен'}</strong></div>`;}
