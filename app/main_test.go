@@ -61,14 +61,15 @@ func TestValidate(t *testing.T) {
 func TestLinkAndProfile(t *testing.T) {
 	t.Setenv("AWG_I2", "<r 15>")
 	t.Setenv("AWG_CASCADE_ENDPOINT", "entry.example.com")
+	t.Setenv("AWG_DNS", "172.29.172.253")
 	c := fixture(t)
 	priv, pub := keyPair()
 	p := peer{Name: "Телефон", IP: "10.8.1.1", Enabled: true}
 	p.rotate()
 	m := profile(c, pub, p)
 	native := m["config"].(string)
-	if !strings.Contains(native, "DNS = 172.29.172.254, 172.29.172.254\n") {
-		t.Fatal("missing second DNS slot for Android")
+	if strings.Count(native, "\nDNS = ") != 1 || !strings.Contains(native, "\nDNS = 172.29.172.253\n") {
+		t.Fatal("native profile must contain only the configured DNS server")
 	}
 	raw, e := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(m["url"].(string), "vpn://"))
 	if e != nil {
@@ -84,6 +85,8 @@ func TestLinkAndProfile(t *testing.T) {
 		t.Fatal("bad Qt payload")
 	}
 	var link struct {
+		DNS1       string          `json:"dns1"`
+		DNS2       json.RawMessage `json:"dns2"`
 		Containers []struct {
 			AWG struct {
 				Last string `json:"last_config"`
@@ -92,6 +95,9 @@ func TestLinkAndProfile(t *testing.T) {
 	}
 	if json.Unmarshal(b, &link) != nil || len(link.Containers) != 1 {
 		t.Fatal("containers")
+	}
+	if link.DNS1 != c.DNS || link.DNS2 != nil {
+		t.Fatal("connection link must contain only the configured DNS server")
 	}
 	var last struct{ Config string }
 	if json.Unmarshal([]byte(link.Containers[0].AWG.Last), &last) != nil || last.Config != native {

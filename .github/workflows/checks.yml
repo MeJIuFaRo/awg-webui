@@ -11,18 +11,18 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version-file: app/go.mod
           cache-dependency-path: |
-            go.sum
+            app/go.sum
             dns/go.sum
       - run: |
-          for dir in . dns; do
+          for dir in app dns; do
             (cd "$dir" && go mod verify && go vet ./... && go test -count=1 ./...)
           done
-          test -z "$(gofmt -l *.go edge/*.go dns/*.go)"
+          test -z "$(gofmt -l app/*.go app/edge/*.go dns/*.go)"
           for f in scripts/*.sh; do sh -n "$f"; done
           python3 -B -m unittest discover -s warp -p 'test_*.py'
           for f in web/*.js web/vendor/*.js; do node --check "$f"; done
           node --test tests/speed.test.mjs
-          docker compose --env-file .env.example config --quiet
-          docker compose -f docker-compose.yaml -f docker-compose.build.yaml --env-file .env.example config --quiet
+          docker compose --env-file config/.env.example config --quiet
+          docker compose -f docker-compose.yaml -f deploy/docker-compose.build.yaml --env-file config/.env.example config --quiet

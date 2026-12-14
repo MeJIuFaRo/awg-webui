@@ -1,23 +1,24 @@
 services:
-  edge:
+  edge: &edge-build
     image: awg-webui/edge:local
-    build: {context: ., target: edge}
+    build: {context: ., dockerfile: deploy/Dockerfile, target: edge}
     pull_policy: build
+  panel-addresses: *edge-build
   init:
     image: awg-webui/web:local
-    build: {context: ., target: web}
+    build: {context: ., dockerfile: deploy/Dockerfile, target: web}
     pull_policy: build
   web:
     image: awg-webui/web:local
-    build: {context: ., target: web}
+    build: {context: ., dockerfile: deploy/Dockerfile, target: web}
     pull_policy: build
   awg:
     image: awg-webui/awg:local
-    build: {context: ., target: agent}
+    build: {context: ., dockerfile: deploy/Dockerfile, target: agent}
     pull_policy: build
   dns:
     image: awg-webui/dns:local
-    build: {context: ., target: dns}
+    build: {context: ., dockerfile: deploy/Dockerfile, target: dns}
     pull_policy: build
   wgcf:
     image: awg-webui/warp:local

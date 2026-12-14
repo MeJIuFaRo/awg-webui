@@ -15,7 +15,7 @@ RUN set -eu; \
     echo '4fb7a136aa470ece11d17949c7db07b040ec9c604742dc8680bcf1889f85d0c8  /tmp/wgcf' | sha256sum -c -; \
     install -m 0755 /tmp/wgcf /usr/local/bin/wgcf; rm -f /tmp/wgcf
 
-COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/awg-webui/
+COPY LICENSE docs/THIRD_PARTY_NOTICES.md /usr/share/doc/awg-webui/
 COPY licenses/wgcf.txt /usr/share/doc/awg-webui/licenses/
 COPY warp/gateway.py /opt/awg-warp/gateway.py
 ENTRYPOINT ["python3", "-I", "-B", "/opt/awg-warp/gateway.py"]

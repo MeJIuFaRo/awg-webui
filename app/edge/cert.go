@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-func ensureFallback(path, host string, now time.Time) (*x509.Certificate, error) {
+func ensureFallback(path, host string, now time.Time, extraIPs ...string) (*x509.Certificate, error) {
 	info, err := os.Lstat(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
@@ -28,7 +28,7 @@ func ensureFallback(path, host string, now time.Time) (*x509.Certificate, error)
 		if err != nil {
 			return nil, err
 		}
-		if cert := reusableFallback(data, host, now); cert != nil {
+		if cert := reusableFallback(data, host, now, extraIPs...); cert != nil {
 			return cert, nil
 		}
 	}
@@ -50,6 +50,13 @@ func ensureFallback(path, host string, now time.Time) (*x509.Certificate, error)
 	} else {
 		template.DNSNames = []string{host}
 	}
+	for _, addr := range extraIPs {
+		ip := net.ParseIP(addr)
+		if ip == nil {
+			return nil, errors.New("invalid additional IP address")
+		}
+		template.IPAddresses = append(template.IPAddresses, ip)
+	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
 	if err != nil {
 		return nil, err
@@ -68,7 +75,7 @@ func ensureFallback(path, host string, now time.Time) (*x509.Certificate, error)
 	return cert, nil
 }
 
-func reusableFallback(data []byte, host string, now time.Time) *x509.Certificate {
+func reusableFallback(data []byte, host string, now time.Time, extraIPs ...string) *x509.Certificate {
 	pair, err := tls.X509KeyPair(data, data)
 	if err != nil || len(pair.Certificate) != 1 {
 		return nil
@@ -85,8 +92,13 @@ func reusableFallback(data []byte, host string, now time.Time) *x509.Certificate
 		return nil
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		if len(cert.DNSNames) != 0 || len(cert.IPAddresses) != 1 || !cert.IPAddresses[0].Equal(ip) {
+		if len(cert.DNSNames) != 0 || len(cert.IPAddresses) != 1+len(extraIPs) || !cert.IPAddresses[0].Equal(ip) {
 			return nil
+		}
+		for i, addr := range extraIPs {
+			if !cert.IPAddresses[i+1].Equal(net.ParseIP(addr)) {
+				return nil
+			}
 		}
 	} else if len(cert.IPAddresses) != 0 || len(cert.DNSNames) != 1 || !strings.EqualFold(cert.DNSNames[0], host) {
 		return nil

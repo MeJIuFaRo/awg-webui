@@ -1004,10 +1004,10 @@ function updateSettings(){
   const dns=Array.isArray(s.dns)?s.dns.join(', '):s.dns;
   $('#network-settings').innerHTML=`<div class="detail-row"><span>Адрес сервера</span><strong>${esc(s.host||'—')}</strong></div><div class="detail-row"><span>Порт</span><strong>${esc(s.port||'—')}</strong></div><div class="detail-row"><span>Подсеть</span><strong>${esc(s.subnet||'—')}</strong></div><div class="detail-row"><span>MTU</span><strong>${esc(s.mtu||'—')}</strong></div><div class="detail-row"><span>DNS</span><strong>${esc(dns||'—')}</strong></div>`;
   const https=location.protocol==='https:';
-  const trusted=s.certStatus==='trusted'&&!s.certStaging;
+  const publicHost=s.panelHost||s.host||'—';
   const certificateLabels={trusted:'Доверенный',self_signed:'Самоподписанный',untrusted:'Недоверенный'};
   const certificate=s.certStaging?'Тестовый (staging)':certificateLabels[s.certStatus]||'Нет данных';
-  $('#tls-settings').innerHTML=`<div class="detail-row"><span>Соединение с панелью</span><strong class="${https&&trusted?'good-text':''}">${https?(trusted?'HTTPS · защищено':'HTTPS'):'HTTP'}</strong></div><div class="detail-row"><span>Сертификат</span><strong>${esc(certificate)}</strong></div><div class="detail-row"><span>Срок сертификата</span><strong>${when(s.expires)}</strong></div>`;
+  $('#tls-settings').innerHTML=`<div class="detail-row"><span>Текущее соединение</span><strong>${https?'HTTPS':'HTTP'} · ${esc(location.hostname)}</strong></div><div class="detail-row"><span>Внешний адрес панели</span><strong>${esc(publicHost)}</strong></div><div class="detail-row"><span>Внешний сертификат</span><strong>${esc(certificate)}</strong></div><div class="detail-row"><span>Срок внешнего сертификата</span><strong>${when(s.expires)}</strong></div>`;
   $('#about-settings').innerHTML=`<div class="detail-row"><span>Версия</span><strong>${esc(s.version||'—')}</strong></div><div class="detail-row"><span>Время работы</span><strong>${duration(s.uptime)}</strong></div><div class="detail-row"><span>Статус</span><strong class="${s.healthy?'good-text':''}">${s.healthy?'Работает':'Недоступен'}</strong></div>`;
 }
 function restart(){confirmAction('Перезапустить AWG?','Действие может ненадолго прервать соединения.','Активные клиенты переподключатся после запуска сервера.',async()=>{await api('/restart','POST',{});toast('Команда перезапуска отправлена');await poll();},'Перезапустить');}
