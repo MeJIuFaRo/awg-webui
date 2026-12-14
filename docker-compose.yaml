@@ -43,7 +43,7 @@ x-awg-config: &awg-config
 
 services:
   init:
-    image: mejiufaro/awg-webui:v0.1.1@sha256:24e01e0531807415beb09251185e7ee53b49ce157669594bf68cf22c088e8441
+    image: mejiufaro/awg-webui:v0.1.2@sha256:3b51f29ee5f1cbbb25cf9d3683e4560921d2c65dacea79e174700c550ba2a9f5
     user: "0:0"
     command: ["init"]
     environment:
@@ -75,7 +75,7 @@ services:
     <<: *runtime
     labels:
       org.awg-webui.endpoint: "${SERVER_HOST:-auto}"
-    image: mejiufaro/awg-webui:awg-v0.1.0@sha256:94f52bfb042290cd06dfacfa604f9c4348158f5bbe2bed464da2d472299edf1d
+    image: mejiufaro/awg-webui:awg-v0.1.2@sha256:229090218bebe201a675aeca4a30e0493c2a0c10ea9f0ecfb9b235172b02fa4b
     container_name: amnezia-awg2
     depends_on:
       init: {condition: service_completed_successfully}
@@ -107,7 +107,7 @@ services:
 
   dns:
     <<: *runtime
-    image: mejiufaro/awg-webui:dns-v0.1.0@sha256:ca062f5d1245b65a57bbe559f960d59bae23a4d4ae137adac1b3ebaee2f4fa01
+    image: mejiufaro/awg-webui:dns-v0.1.2@sha256:1ab740da4aea3a6d522e0b4b6162acc315f2829952d0c642733466fc0b9c84e4
     network_mode: service:awg
     depends_on:
       awg: {condition: service_started, restart: true}
@@ -132,7 +132,7 @@ services:
 
   web:
     <<: *runtime
-    image: mejiufaro/awg-webui:v0.1.1@sha256:24e01e0531807415beb09251185e7ee53b49ce157669594bf68cf22c088e8441
+    image: mejiufaro/awg-webui:v0.1.2@sha256:3b51f29ee5f1cbbb25cf9d3683e4560921d2c65dacea79e174700c550ba2a9f5
     depends_on:
       init: {condition: service_completed_successfully}
       dns: {condition: service_started}
