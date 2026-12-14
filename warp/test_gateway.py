@@ -18,6 +18,40 @@ SOURCE = "172.29.172.2"
 REQUEST = {"accept": True, "source": SOURCE}
 
 
+class MasquePackageTests(unittest.TestCase):
+    def test_bad_download_never_extracted(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            def download(*args, **kwargs):
+                self.assertEqual(args[0], "curl")
+                Path(args[-2]).write_bytes(b"invalid")
+            with patch.object(gw, "run", side_effect=download), self.assertRaises(gw.Failure):
+                gw.prepare_masque(threading.Event(), root, root)
+            self.assertFalse((root / gw.WARP_PACKAGE).exists())
+
+    def test_package_cache_verified_and_reused(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            (root / gw.WARP_PACKAGE).write_bytes(b"bad cache")
+            def command(*args, **kwargs):
+                if args[0] == "curl":
+                    self.assertEqual(args[-1], gw.WARP_URL)
+                    Path(args[-2]).write_bytes(b"package")
+                else:
+                    self.assertEqual(args[0], "dpkg-deb")
+                    folder = Path(args[-1]) / "bin"
+                    folder.mkdir()
+                    for name in ("warp-cli", "warp-svc"):
+                        (folder / name).touch()
+            digest = gw.hashlib.sha256(b"package").hexdigest()
+            with patch.object(gw, "WARP_SHA256", digest), patch.object(gw, "run", side_effect=command) as run:
+                gw.prepare_masque(threading.Event(), root, root)
+                gw.prepare_masque(threading.Event(), root, root)
+                (root / "warp-cli").unlink()
+                gw.prepare_masque(threading.Event(), root, root)
+                self.assertEqual([c.args[0] for c in run.call_args_list], ["curl", "dpkg-deb", "dpkg-deb"])
+
+
 class ControllerTests(unittest.TestCase):
     def setUp(self):
         self.backend = Mock(mode="wgcf", ip=IP)
@@ -206,6 +240,7 @@ class NetworkTests(unittest.TestCase):
             folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
             stack.enter_context(patch.object(gw, "CLOUDFLARE", folder))
             stack.enter_context(patch.object(gw, "pause"))
+            stack.enter_context(patch.object(gw, "prepare_masque"))
             daemon = stack.enter_context(patch.object(gw.subprocess, "Popen"))
             daemon.return_value.poll.return_value = None
             failure = True
@@ -233,11 +268,13 @@ class NetworkTests(unittest.TestCase):
             self.assertEqual(commands.count((*cli, "disconnect")), 2)
             self.assertEqual(daemon.return_value.terminate.call_count, 2)
 
-    def test_masque_dead_daemon_cannot_register(self):
+    @patch.object(gw, "prepare_masque")
+    def test_masque_dead_daemon_cannot_register(self, prepare):
         with patch.object(gw.subprocess, "Popen") as daemon, patch.object(gw, "run") as run:
             daemon.return_value.poll.return_value = 1
             with self.assertRaises(gw.Failure):
                 gw.Backend("masque", IP).start(threading.Event(), 0)
+            prepare.assert_called_once()
             run.assert_not_called()
 
     def test_wgcf_bad_existing_account_is_not_overwritten(self):

@@ -1,6 +1,7 @@
 """Private WARP gateway controller. Importing the module has no side effects."""
 import base64
 import contextlib
+import hashlib
 import ipaddress
 import json
 import os
@@ -139,6 +140,47 @@ def endpoint_ip(host, attempt, cancel):
     return str(candidates[attempt % len(candidates)])
 
 
+# Pin the package from Cloudflare's signed Ubuntu noble amd64 index. Download
+# only after consent. The release image contains neither the package nor its
+# binaries. Keep the optional package cache separate from account backups.
+WARP_PACKAGE = "cloudflare-warp_2026.9.3927.0_amd64.deb"
+WARP_SHA256 = "1bd1dbd30b5b59ba17dd512340ee4a249d4ea370491efb1b225dab43b130ff63"
+WARP_URL = "https://pkg.cloudflareclient.com/pool/noble/main/c/cloudflare-warp/" + WARP_PACKAGE
+
+
+def prepare_masque(cancel, cache=Path("/var/cache/awg-warp"), bindir=Path("/usr/bin")):
+    pause(cancel)
+    commands = ("warp-cli", "warp-svc")
+    if all((bindir / name).is_file() for name in commands):
+        return
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    package = cache / WARP_PACKAGE
+
+    def verified(path):
+        if not path.is_file():
+            return False
+        with path.open("rb") as f:
+            return hashlib.file_digest(f, "sha256").hexdigest() == WARP_SHA256
+
+    if not verified(package):
+        with tempfile.TemporaryDirectory(dir=cache) as work:
+            part = Path(work) / "download.deb"
+            run("curl", "--proto", "=https", "--proto-redir", "=https", "-fsSL",
+                "--max-filesize", "76966792", "--connect-timeout", "10",
+                "--output", str(part), WARP_URL, timeout=180, cancel=cancel,
+                error="Не удалось загрузить клиент MASQUE с pkg.cloudflareclient.com")
+            if not verified(part):
+                raise Failure("Неверная контрольная сумма клиента MASQUE")
+            part.replace(package)
+    pause(cancel)
+    # Extract the two headless tools without executing package scripts.
+    with tempfile.TemporaryDirectory(dir=bindir) as work:
+        run("dpkg-deb", "--extract", str(package), work, timeout=90, cancel=cancel,
+            error="Не удалось распаковать клиент MASQUE")
+        for name in commands:
+            (Path(work) / "bin" / name).replace(bindir / name)
+
+
 class Backend:
     def __init__(self, mode, ip):
         self.mode, self.ip = mode, ip
@@ -250,6 +292,7 @@ table inet awg_warp {{
         run("ip", "link", "set", "dev", self.tunnel, "mtu", "1280", "up")
 
     def masque(self, cancel):
+        prepare_masque(cancel)
         pause(cancel)
         self.daemon = subprocess.Popen(
             ["/bin/warp-svc"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

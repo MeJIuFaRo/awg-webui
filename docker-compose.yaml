@@ -43,7 +43,7 @@ x-awg-config: &awg-config
 
 services:
   init:
-    image: mejiufaro/awg-webui:v0.1.2@sha256:3b51f29ee5f1cbbb25cf9d3683e4560921d2c65dacea79e174700c550ba2a9f5
+    image: mejiufaro/awg-webui:v0.1.3@sha256:6ac7e2cf950021e46eb9b1b2efbf5d19a69e9f9848638e71d167b7b46f47b6e1
     user: "0:0"
     command: ["init"]
     environment:
@@ -75,11 +75,13 @@ services:
     <<: *runtime
     labels:
       org.awg-webui.endpoint: "${SERVER_HOST:-auto}"
-    image: mejiufaro/awg-webui:awg-v0.1.2@sha256:229090218bebe201a675aeca4a30e0493c2a0c10ea9f0ecfb9b235172b02fa4b
+    image: mejiufaro/awg-webui:awg-v0.1.3@sha256:3a1c97ee4bb10cde2ed005cadf928018bf872b2ed5113e808c0dbb4de6bb323a
     container_name: amnezia-awg2
     depends_on:
       init: {condition: service_completed_successfully}
       unbound: {condition: service_started}
+      wgcf: {condition: service_started}
+      masque: {condition: service_started}
     cap_drop: [ALL]
     cap_add: [NET_ADMIN, NET_RAW, CHOWN, DAC_OVERRIDE]
     devices: ["/dev/net/tun:/dev/net/tun"]
@@ -98,6 +100,8 @@ services:
       - proxy:/proxy:ro
       - dnsrun:/run/dns:ro
       - agentrun:/run/agent
+      - wgcf-control:/run/wgcf:ro
+      - masque-control:/run/masque:ro
     healthcheck:
       test: ["CMD", "/app", "check-agent"]
       start_period: 30s
@@ -107,7 +111,7 @@ services:
 
   dns:
     <<: *runtime
-    image: mejiufaro/awg-webui:dns-v0.1.2@sha256:1ab740da4aea3a6d522e0b4b6162acc315f2829952d0c642733466fc0b9c84e4
+    image: mejiufaro/awg-webui:dns-v0.1.3@sha256:47210e7de5170bdcf2bfdf026f66ea24597abec793deb6a673db8580a24b3f2d
     network_mode: service:awg
     depends_on:
       awg: {condition: service_started, restart: true}
@@ -132,7 +136,7 @@ services:
 
   web:
     <<: *runtime
-    image: mejiufaro/awg-webui:v0.1.2@sha256:3b51f29ee5f1cbbb25cf9d3683e4560921d2c65dacea79e174700c550ba2a9f5
+    image: mejiufaro/awg-webui:v0.1.3@sha256:6ac7e2cf950021e46eb9b1b2efbf5d19a69e9f9848638e71d167b7b46f47b6e1
     depends_on:
       init: {condition: service_completed_successfully}
       dns: {condition: service_started}
@@ -151,6 +155,39 @@ services:
       test: ["CMD", "/app", "check-web"]
       interval: 10s
       timeout: 5s
+
+  wgcf:
+    <<: *runtime
+    image: mejiufaro/awg-webui:warp-v0.1.3@sha256:a891b9acd386f45804191918d243ba061704b40b553271652bbc6c9010c2e2ab
+    networks: [vpn]
+    cap_add: [NET_ADMIN, NET_RAW]
+    environment: {WARP_MODE: wgcf}
+    sysctls:
+      net.ipv4.ip_forward: "1"
+      net.ipv4.conf.all.rp_filter: "2"
+      net.ipv4.conf.default.rp_filter: "2"
+    volumes:
+      - wgcf-control:/run/gateway
+      - wgcf-state:/var/lib/awg-warp
+
+  masque:
+    <<: *runtime
+    image: mejiufaro/awg-webui:warp-v0.1.3@sha256:a891b9acd386f45804191918d243ba061704b40b553271652bbc6c9010c2e2ab
+    networks: [vpn]
+    cap_add: [NET_ADMIN, NET_RAW]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    environment: {WARP_MODE: masque}
+    sysctls:
+      net.ipv4.ip_forward: "1"
+      net.ipv4.conf.all.rp_filter: "2"
+      net.ipv4.conf.default.rp_filter: "2"
+      net.ipv6.conf.all.disable_ipv6: "0"
+    volumes:
+      - masque-control:/run/gateway
+      - masque-state:/var/lib/awg-warp
+      - masque-account:/var/lib/cloudflare-warp
+      - masque-cache:/var/cache/awg-warp
+    tmpfs: [/run/cloudflare-warp, /var/log/cloudflare-warp]
 
   edge:
     <<: *runtime
@@ -194,3 +231,9 @@ volumes:
   proxy:
   certificates:
   caddy_config:
+  wgcf-control:
+  wgcf-state:
+  masque-control:
+  masque-state:
+  masque-account:
+  masque-cache:

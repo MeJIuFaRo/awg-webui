@@ -6,6 +6,8 @@
 !dns/
 !dns/*.go
 !dns/go.*
+!warp/
+!warp/gateway.py
 !LICENSE
 !THIRD_PARTY_NOTICES.md
 !licenses/

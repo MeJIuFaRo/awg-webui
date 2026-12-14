@@ -11,56 +11,15 @@ services:
     image: awg-webui/awg:local
     build: {context: ., target: agent}
     pull_policy: build
-    volumes:
-      - wgcf-control:/run/wgcf:ro
-      - masque-control:/run/masque:ro
-    depends_on:
-      wgcf: {condition: service_started}
-      masque: {condition: service_started}
   dns:
     image: awg-webui/dns:local
     build: {context: ., target: dns}
     pull_policy: build
   wgcf:
     image: awg-webui/warp:local
-    build: {context: ./warp}
+    build: {context: ., dockerfile: warp/Dockerfile}
     pull_policy: build
-    restart: unless-stopped
-    networks: [vpn]
-    cap_add: [NET_ADMIN, NET_RAW]
-    security_opt: [no-new-privileges:true]
-    environment: {WARP_MODE: wgcf}
-    sysctls:
-      net.ipv4.ip_forward: "1"
-      net.ipv4.conf.all.rp_filter: "2"
-      net.ipv4.conf.default.rp_filter: "2"
-    volumes:
-      - wgcf-control:/run/gateway
-      - wgcf-state:/var/lib/awg-warp
   masque:
     image: awg-webui/warp:local
-    build: {context: ./warp}
+    build: {context: ., dockerfile: warp/Dockerfile}
     pull_policy: build
-    restart: unless-stopped
-    networks: [vpn]
-    cap_add: [NET_ADMIN, NET_RAW]
-    security_opt: [no-new-privileges:true]
-    devices: ["/dev/net/tun:/dev/net/tun"]
-    environment: {WARP_MODE: masque}
-    sysctls:
-      net.ipv4.ip_forward: "1"
-      net.ipv4.conf.all.rp_filter: "2"
-      net.ipv4.conf.default.rp_filter: "2"
-      net.ipv6.conf.all.disable_ipv6: "0"
-    volumes:
-      - masque-control:/run/gateway
-      - masque-state:/var/lib/awg-warp
-      - masque-account:/var/lib/cloudflare-warp
-    tmpfs: [/run/cloudflare-warp, /var/log/cloudflare-warp]
-
-volumes:
-  wgcf-control:
-  wgcf-state:
-  masque-control:
-  masque-state:
-  masque-account:
