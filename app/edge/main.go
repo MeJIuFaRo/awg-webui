@@ -30,6 +30,7 @@ const (
 )
 
 type site struct {
+	lan                                      lanSite
 	host, managed, pem, normal, backupConfig string
 	staging                                  bool
 }
@@ -54,7 +55,7 @@ func newSite(data, host, config string) (site, error) {
 	s.managed = filepath.Join(data, "caddy", "certificates", issuer+"-directory", host, host)
 	s.pem = filepath.Join(data, "awg-webui", "fallback.pem")
 	// Keep automation enabled even while a manually loaded certificate is selected.
-	s.normal = strings.Replace(config, "auto_https disable_redirects", "auto_https disable_redirects ignore_loaded_certs", 1)
+	s.normal = strings.Replace(config, "auto_https disable_redirects", "auto_https disable_redirects ignore_loaded_certs", 1) + "\n:443 {\n respond 404\n}\n"
 	s.backupConfig = strings.Replace(s.normal, "\n tls {", "\n tls "+s.pem+" "+s.pem+" {", 1)
 	return s, nil
 }
@@ -200,7 +201,12 @@ func supervise(s site) error {
 	defer ticker.Stop()
 	config := s.normal
 	for {
-		cmd := exec.Command("caddy", "run", "--adapter", "caddyfile", "--config", "-")
+		args := []string{"run", "--config", "-"}
+		if len(s.lan.ips) == 0 {
+			args = append(args, "--adapter", "caddyfile")
+		}
+		cmd := exec.Command("caddy", args...)
+		active := config
 		cmd.Stdin = strings.NewReader(config)
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		if err := cmd.Start(); err != nil {
@@ -225,6 +231,14 @@ func supervise(s site) error {
 					continue
 				}
 				config = next
+				if !s.lan.renew.IsZero() && !now.Before(s.lan.renew) {
+					if err := s.lan.certificate(now); err != nil {
+						log.Printf("LAN certificate: %v", err)
+						s.lan.renew = now.Add(time.Hour)
+					} else if config == "" {
+						config = active
+					}
+				}
 			}
 		}
 		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
@@ -245,6 +259,9 @@ func supervise(s site) error {
 }
 
 func run() error {
+	if len(os.Args) == 2 && os.Args[1] == "discover" {
+		return discoverLAN()
+	}
 	host, err := os.ReadFile("/proxy/host")
 	if err != nil {
 		return err
@@ -256,6 +273,13 @@ func run() error {
 	s, err := newSite("/data", strings.TrimSpace(string(host)), string(cfg))
 	if err != nil {
 		return fmt.Errorf("edge configuration: %w", err)
+	}
+	ips, err := readLAN()
+	if err != nil {
+		return err
+	}
+	if err := s.configureLAN(ips, time.Now()); err != nil {
+		return fmt.Errorf("LAN configuration: %w", err)
 	}
 	return supervise(s)
 }

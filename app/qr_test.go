@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	qr "github.com/skip2/go-qrcode"
 )
 
 // Read the packet fields as parseQrCodeChunk does in AmneziaVPN 5.1.1.10.
@@ -61,6 +63,14 @@ func checkProfileImages(t *testing.T, m object) {
 		t.Fatal("test needs a profile that used to split")
 	}
 	checkFrames(t, link, true)
+	native, err := qr.New(m["config"].(string), qr.Low)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantNative, err := pngURL(native)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Exercise the HTTP path against the old agent format as well as a new one.
 	for _, old := range []bool{false, true} {
 		if old {
@@ -82,6 +92,9 @@ func checkProfileImages(t *testing.T, m object) {
 		}
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &r) != nil || r.Config != m["config"] || r.URL != link || len(r.VPNQR) != 1 {
 			t.Fatalf("bad profile response, old=%v", old)
+		}
+		if r.QR != wantNative {
+			t.Fatalf("native QR code does not match the exported configuration, old=%v", old)
 		}
 		checkImage(t, r.QR)
 		checkImage(t, r.VPNQR[0])

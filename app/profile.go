@@ -59,9 +59,7 @@ func profile(c config, serverPub string, p peer) object {
 	if c.CascadePort != 0 {
 		port = c.CascadePort
 	}
-	// AmneziaVPN 5.1.1.10 extracts DNS only when two IPv4 addresses are
-	// present. Keep both slots on the same per-peer filtering endpoint.
-	native := fmt.Sprintf("[Interface]\nAddress = %s/32\nDNS = %s, %s\nMTU = %d\nPrivateKey = %s\n%s\n[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = %s\nEndpoint = %s:%d\nPersistentKeepalive = %s\n", p.IP, c.DNS, c.DNS, c.MTU, p.Private, params(c, false), serverPub, p.PSK, c.Allowed, host, port, c.Keepalive)
+	native := fmt.Sprintf("[Interface]\nAddress = %s/32\nDNS = %s\nMTU = %d\nPrivateKey = %s\n%s\n[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = %s\nEndpoint = %s:%d\nPersistentKeepalive = %s\n", p.IP, c.DNS, c.MTU, p.Private, params(c, false), serverPub, p.PSK, c.Allowed, host, port, c.Keepalive)
 	subnet := netip.MustParsePrefix(c.Subnet)
 	server := object{"port": strconv.Itoa(c.Port), "protocol_version": "3.1", "transport_proto": "udp", "subnet_address": subnet.Addr().String(), "subnet_cidr": strconv.Itoa(subnet.Bits())}
 	client := object{"config": native, "hostName": c.Host, "port": c.Port, "client_ip": p.IP, "client_priv_key": p.Private, "client_pub_key": p.Public, "server_pub_key": serverPub, "psk_key": p.PSK, "clientId": p.Public, "allowed_ips": strings.Split(c.Allowed, ","), "persistent_keep_alive": c.Keepalive, "mtu": strconv.Itoa(c.MTU)}
@@ -79,6 +77,6 @@ func profile(c config, serverPub string, p peer) object {
 	}
 	b, _ := json.Marshal(client)
 	server["last_config"] = string(b)
-	link := connectionLink(object{"format_version": 1, "description": p.Name, "hostName": c.Host, "dns1": c.DNS, "dns2": c.DNS, "defaultContainer": "amnezia-awg2", "containers": []object{{"container": "amnezia-awg2", "awg": server}}})
+	link := connectionLink(object{"format_version": 1, "description": p.Name, "hostName": c.Host, "dns1": c.DNS, "defaultContainer": "amnezia-awg2", "containers": []object{{"container": "amnezia-awg2", "awg": server}}})
 	return object{"config": native, "url": link}
 }

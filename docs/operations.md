@@ -10,6 +10,25 @@ DNS-процесс использует библиотеки транспорт�
 
 Caddy и панель находятся в отдельной сети. На порту 80 обслуживается ACME HTTP-01, остальные запросы получают 404. Используется обычный сертификат Let's Encrypt для домена или профиль [shortlived](https://letsencrypt.org/docs/profiles/) для IPv4. Сертификаты и ACME-аккаунт сохраняются в Docker volume. Caddy управляет продлением самостоятельно. Порт 80 должен оставаться доступным. При ошибке HTTPS открытый вход по HTTP не включается.
 
+## Локальные адреса панели
+
+При запуске Compose одноразовый сервис `panel-addresses` читает интерфейсы Linux в сетевом пространстве хоста с отключёнными capabilities. У него нет доступа к ключам или Docker socket. Он записывает список в отдельный том `panel_addresses`. Сервис `edge` читает этот том и проксирует запросы только для известных адресов. После успешного TLS-соединения неизвестный HTTP Host получает ответ 404.
+
+По умолчанию `WEB_LAN_IPS=auto` выбирает частные IPv4 активных интерфейсов, пропуская loopback, point-to-point и типичные виртуальные интерфейсы Docker и VPN. Можно задать явный список, например `WEB_LAN_IPS=192.168.1.20,10.0.0.20`, или отключить дополнительные адреса значением `off`. Этот параметр задаёт имена панели. Доступ с конкретных сетей ограничивайте межсетевым экраном.
+
+После смены локального адреса заново запустите определение адресов и пересоздайте только прокси. Последние две команды покажут результат и отпечаток сертификата.
+
+```sh
+docker compose run --rm --no-deps panel-addresses
+docker compose up -d --force-recreate --no-deps edge
+docker compose exec -T edge cat /panel/lan-ips
+docker compose logs --no-color edge | grep 'self-signed LAN active' | tail -1
+```
+
+Для локальных адресов сразу создаётся отдельный самоподписанный сертификат с IP в SAN. Файл `/data/awg-webui/lan.pem` содержит закрытый ключ. Сверьте SHA-256 по журналу через доверенное соединение, как описано ниже. При обращении по доменному имени Caddy выбирает внешний сертификат и в локальной сети. В «Настройках» указан проверенный сервером статус внешнего сертификата.
+
+При соединении по IP браузеры обычно не передают имя в TLS. На одном порту за NAT Caddy определяет, какой сертификат показать, по адресу источника соединения. Частные адреса клиентов получают локальный сертификат, внешние — сертификат публичного IP. Если маршрутизатор подменяет адрес источника при пробросе порта или при возврате трафика внутрь сети (hairpin NAT), сертификат может не совпасть с адресом. В таком случае используйте доменное имя или заходите из локальной сети по локальному IP. Для внешнего подключения нужен доступ извне к TCP 443.
+
 ## Резервный сертификат
 
 Сервис `edge` через 20 секунд после запуска проверяет, какой сертификат Caddy выдаёт для домена или IPv4 панели. Если действующего сертификата нет, панель временно использует самоподписанный сертификат для того же адреса. При ошибке продления действующий сертификат остаётся в работе до истечения срока.
@@ -28,7 +47,7 @@ docker compose logs --no-color edge | grep 'self-signed fallback active' | tail 
 
 ```sh
 docker compose ps -a
-docker compose logs --tail 50 init awg dns edge
+docker compose logs --tail 50 init panel-addresses awg dns edge
 docker compose exec -T awg awg show awg0 listen-port
 docker compose exec -T awg /app check-agent
 docker compose exec -T dns /dnsd check
@@ -99,19 +118,19 @@ docker compose ps -a
 В обычной установке используются готовые образы из [Docker Hub](https://hub.docker.com/r/mejiufaro/awg-webui). Для сборки своей версии из полного репозитория:
 
 ```sh
-docker compose --parallel 1 -f docker-compose.yaml -f docker-compose.build.yaml build
-docker compose -f docker-compose.yaml -f docker-compose.build.yaml up -d --no-build --pull never
+docker compose --parallel 1 -f docker-compose.yaml -f deploy/docker-compose.build.yaml build
+docker compose -f docker-compose.yaml -f deploy/docker-compose.build.yaml up -d --no-build --pull never
 ```
 
 Для Go 1.26 с C toolchain и включённым CGO отдельно проверяются два модуля:
 
 ```sh
-go mod verify && go vet ./... && go test ./...
+(cd app && go mod verify && go vet ./... && go test ./...)
 (cd dns && go mod verify && go vet ./... && go test ./...)
 python3 -B -m unittest discover -s warp -p 'test_*.py'
 ```
 
-Исходники зависимостей приложены к [каждому релизу](https://github.com/MeJIuFaRo/awg-webui/releases) в архиве `sources-<тег>.tar.gz`, например `sources-v0.3.9.tar.gz`. В нём находятся каталоги `vendor` и `dns/vendor`, а также исходные архивы AWG Go и tools. Для локальной проверки без загрузки модулей распакуйте архив в корне исходников той же версии и выполните `go test -mod=vendor ./...` в каждом модуле. Dockerfile по умолчанию проверяет загружаемые модули по go.sum.
+Зависимости Go в v0.3.10 совпадают с v0.3.9. Для автономной сборки используйте [архив зависимостей v0.3.9](https://github.com/MeJIuFaRo/awg-webui/releases/download/v0.3.9/sources-v0.3.9.tar.gz) после проверки SHA-256 из того же релиза. Распакуйте его в отдельном каталоге. Скопируйте `vendor` в `app/vendor`, а `dns/vendor` в `dns/vendor` исходного дерева. Выполните `go test -mod=vendor ./...` отдельно в `app/` и `dns/`. Файл `deploy/Dockerfile` при обычной сборке проверяет загружаемые модули по `go.sum`.
 
 ## Откат
 
