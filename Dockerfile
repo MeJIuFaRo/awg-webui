@@ -14,6 +14,17 @@ RUN go mod download && go mod verify
 COPY dns/*.go ./
 RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /dnsd .
 
+FROM compiler AS edge-build
+COPY go.mod ./
+COPY edge/*.go ./edge/
+RUN --network=none --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /awg-edge ./edge
+
+FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 AS edge
+COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/awg-webui/
+COPY licenses/go.txt licenses/caddy.txt /usr/share/doc/awg-webui/licenses/
+COPY --from=edge-build /awg-edge /usr/local/bin/awg-edge
+ENTRYPOINT ["/usr/local/bin/awg-edge"]
+
 FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS dns
 COPY licenses/ /usr/share/doc/awg-webui/licenses/
 COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/awg-webui/

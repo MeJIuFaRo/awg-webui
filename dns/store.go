@@ -51,17 +51,21 @@ type snapshot struct {
 	cache  *cache
 }
 
+type queryStats struct {
+	queries atomic.Uint64
+	blocked atomic.Uint64
+}
+
 type service struct {
 	dir, bootstrap string
-	fetch          func(context.Context, string) (string, error)
+	fetch          func(context.Context, string, int64) (string, error)
 	mutate         sync.Mutex
 	refreshing     sync.Mutex
 	mu             sync.RWMutex
 	active         *snapshot
 	exemptMu       sync.Mutex
 	exempt         atomic.Pointer[map[netip.Addr]bool]
-	queries        atomic.Uint64
-	blocked        atomic.Uint64
+	stats          atomic.Pointer[queryStats]
 	slots          chan struct{}
 }
 
@@ -218,6 +222,7 @@ func openService(dir, bootstrap string, initial config) (*service, error) {
 		}
 	}
 	s.active = &snapshot{cfg, engine, r, &cache{}}
+	s.resetStats()
 	s.prune(cfg.Lists)
 	return s, nil
 }
@@ -226,6 +231,22 @@ func (s *service) current() *snapshot {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.active
+}
+
+func (s *service) resetStats() {
+	s.stats.Store(new(queryStats))
+}
+
+func (s *service) clearCache() {
+	// Serialize with change so a concurrent settings edit cannot restore
+	// the old cache. In-flight lookups keep writing to their own snapshot.
+	s.mutate.Lock()
+	defer s.mutate.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := *s.active
+	next.cache = &cache{}
+	s.active = &next
 }
 
 // Caller holds mutate. Unreferenced blobs may remain after a crash between

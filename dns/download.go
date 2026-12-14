@@ -94,7 +94,7 @@ func dialPublic(ctx context.Context, network, addr string) (net.Conn, error) {
 	return nil, errors.New("сервер недоступен")
 }
 
-func download(ctx context.Context, raw string) (string, error) {
+func download(ctx context.Context, raw string, limit int64) (string, error) {
 	if err := validURL(raw); err != nil {
 		return "", err
 	}
@@ -131,16 +131,16 @@ func download(ctx context.Context, raw string) (string, error) {
 		strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
 		return "", fmt.Errorf("неверный ответ источника, HTTP %d", resp.StatusCode)
 	}
-	if resp.ContentLength == 0 || resp.ContentLength > maxSourceBytes {
-		return "", errors.New("пустой список или размер превышает 32 МиБ")
+	if resp.ContentLength == 0 || resp.ContentLength > limit {
+		return "", fmt.Errorf("пустой список или размер превышает %d МиБ", limit>>20)
 	}
 	var body strings.Builder
 	if resp.ContentLength > 0 {
 		body.Grow(int(resp.ContentLength))
 	}
-	n, err := io.Copy(&body, io.LimitReader(resp.Body, maxSourceBytes+1))
-	if err != nil || n == 0 || n > maxSourceBytes || (resp.ContentLength > 0 && n != resp.ContentLength) {
-		return "", errors.New("загрузка оборвалась или превышен лимит 32 МиБ")
+	n, err := io.Copy(&body, io.LimitReader(resp.Body, limit+1))
+	if err != nil || n == 0 || n > limit || (resp.ContentLength > 0 && n != resp.ContentLength) {
+		return "", fmt.Errorf("загрузка оборвалась или превышен лимит %d МиБ", limit>>20)
 	}
 	return body.String(), nil
 }

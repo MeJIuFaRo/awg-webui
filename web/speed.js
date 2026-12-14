@@ -1,4 +1,4 @@
-/* AWG speed test. Gauge geometry and spring motion follow Sakuga VFX dial. */
+/* AWG speed test. The browser-to-server transfer drives a read-only Sakuga dial. */
 (() => {
 'use strict';
 // Per-request limits match speed.go. Total traffic depends on link speed.
@@ -34,43 +34,73 @@ async function request(path,options={}){
   }
   return response;
 }
-const coords=(a,r)=>{const t=a*Math.PI/180;return [120+Math.sin(t)*r,115-Math.cos(t)*r];};
-function arc(radius,a,b){const p=coords(a,radius),q=coords(b,radius);return `M${p[0].toFixed(2)} ${p[1].toFixed(2)} A${radius} ${radius} 0 ${Math.abs(b-a)>180?1:0} 1 ${q[0].toFixed(2)} ${q[1].toFixed(2)}`;}
-function dialMarkup(){
-  const ticks=Array.from({length:21},(_,i)=>{const a=-124+i*248/20,major=i%5===0,p=coords(a,major?78:84),q=coords(a,94);return `<line x1="${p[0].toFixed(2)}" y1="${p[1].toFixed(2)}" x2="${q[0].toFixed(2)}" y2="${q[1].toFixed(2)}" class="${major?'major':'minor'}"/>`;}).join('');
-  const labels=Array.from({length:5},(_,i)=>{const a=-124+i*248/4,p=coords(a,66);return `<text x="${p[0].toFixed(2)}" y="${(p[1]+3).toFixed(2)}" text-anchor="middle" data-speed-tick="${i}">${i*25}</text>`;}).join('');
-  return `<svg viewBox="0 0 240 190" aria-hidden="true"><path class="speed-dial-shadow" d="${arc(100,-124,124)}"/><path class="speed-dial-track" d="${arc(96,-124,124)}"/><path class="speed-dial-progress" data-speed-progress d=""/><g class="speed-dial-ticks">${ticks}</g><g class="speed-dial-labels">${labels}</g><g data-speed-needle transform="translate(120 115) rotate(-124)"><path class="speed-dial-needle" d="M-4 9 L0 -76 L4 9 Z"/><circle class="speed-dial-hub" r="8"/><circle class="speed-dial-center" r="3"/></g></svg>`;
-}
-
 class AWGSpeed extends HTMLElement{
-  constructor(){super();this.runId=0;this.raf=0;this.running=false;this.controller=null;this.abortReason='';this.cap=100;this.lastGauge=0;}
+  constructor(){super();this.runId=0;this.running=false;this.controller=null;this.abortReason='';}
   connectedCallback(){
     if(this.ready)return;this.ready=true;this.innerHTML=`
       <article class="card panel awg-speed-card" aria-labelledby="awg-speed-title">
         <div class="speed-heading"><div><div class="speed-eyebrow">ПРОВЕРКА СОЕДИНЕНИЯ</div><h2 id="awg-speed-title">Скорость до сервера</h2><p>Измерение между браузером и этой панелью</p></div><span class="speed-heading-icon" aria-hidden="true">↗</span></div>
-        <div class="speed-main"><div class="speed-visual"><div class="speed-gauge" role="meter" aria-label="Скорость соединения" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-valuetext="Скорость пока не измерена">${dialMarkup()}</div><div class="speed-reading" aria-hidden="true"><strong data-speed-current>—</strong><span>Мбит/с</span></div><span class="speed-phase" data-speed-phase>Готово к проверке</span></div>
+        <div class="speed-main"><div class="speed-visual">
+          <div class="speed-gauge" role="meter" aria-label="Скорость соединения" aria-valuemin="0">
+            <sakuga-dial inert aria-hidden="true"></sakuga-dial>
+            <div class="speed-range" aria-hidden="true"><span>0</span><span data-speed-limit></span></div>
+          </div>
+          <div class="speed-reading" aria-hidden="true"><strong data-speed-current>—</strong><span>Мбит/с</span></div>
+          <span class="speed-phase" data-speed-phase>Готово к проверке</span>
+        </div>
+          <sakuga-progress data-speed-progress label="Ход измерения скорости" done-label="100%"></sakuga-progress>
           <div class="speed-results"><div class="speed-result"><span class="speed-result-icon ping" aria-hidden="true">◷</span><div><small>Задержка</small><strong data-speed-ping>—</strong><em>мс</em></div></div><div class="speed-result"><span class="speed-result-icon down" aria-hidden="true">↓</span><div><small>Приём</small><strong data-speed-download>—</strong><em>Мбит/с</em></div></div><div class="speed-result"><span class="speed-result-icon up" aria-hidden="true">↑</span><div><small>Отдача</small><strong data-speed-upload>—</strong><em>Мбит/с</em></div></div></div></div>
         <div class="speed-bottom"><div class="speed-note"><span aria-hidden="true">◈</span><span>По <b>${TRANSFER_SECONDS} секунд</b> на приём и отдачу. Расход трафика зависит от скорости.</span></div><div class="speed-actions"><sakuga-button class="speed-start" variant="secondary" data-speed-start>Начать проверку</sakuga-button><button class="button secondary speed-cancel" type="button" data-speed-cancel hidden>Остановить</button></div></div>
         <p class="speed-message" data-speed-message role="status" aria-live="polite" aria-atomic="true">Результат зависит от вашего соединения с сервером.</p>
       </article>`;
     this.onClick=e=>{if(e.target.closest('[data-speed-start]'))this.start();if(e.target.closest('[data-speed-cancel]'))this.cancel();};this.addEventListener('click',this.onClick);
-    this.gauge=this.querySelector('.speed-gauge');this.needle=this.querySelector('[data-speed-needle]');this.progress=this.querySelector('[data-speed-progress]');this.current=this.querySelector('[data-speed-current]');this.phase=this.querySelector('[data-speed-phase]');this.message=this.querySelector('[data-speed-message]');this.startButton=this.querySelector('[data-speed-start]');this.cancelButton=this.querySelector('[data-speed-cancel]');
-    this.reduced=matchMedia('(prefers-reduced-motion: reduce)');this.spring=window.SakugaFX?.Spring?new window.SakugaFX.Spring(-124,260,18):null;this.setGauge(0,'Скорость пока не измерена',true);
+    this.gauge=this.querySelector('.speed-gauge');
+    this.dial=this.querySelector('sakuga-dial');
+    this.progress=this.querySelector('[data-speed-progress]');
+    // The standalone demo has a draggable slider, presets and a unitless readout.
+    // Keep only its visual gauge. Expose the measured Mbps through the outer meter.
+    this.dial.shadowRoot?.querySelectorAll('.presets,.read').forEach(el=>{el.style.display='none';});
+    this.limit=this.querySelector('[data-speed-limit]');
+    this.current=this.querySelector('[data-speed-current]');this.phase=this.querySelector('[data-speed-phase]');this.message=this.querySelector('[data-speed-message]');this.startButton=this.querySelector('[data-speed-start]');this.cancelButton=this.querySelector('[data-speed-cancel]');
+    this.resetGauge('Скорость пока не измерена');
   }
-  disconnectedCallback(){this.runId++;this.abortReason='navigation';this.controller?.abort();this.controller=null;this.running=false;if(this.raf)cancelAnimationFrame(this.raf);this.raf=0;this.removeEventListener('click',this.onClick);this.ready=false;}
+  disconnectedCallback(){this.runId++;this.abortReason='navigation';this.controller?.abort();this.progress.reset();this.controller=null;this.running=false;this.removeEventListener('click',this.onClick);this.ready=false;}
   updateStatus(phase,message,error=false){this.phase.textContent=phase;this.message.textContent=message;this.message.classList.toggle('error',error);window.AWGMotion?.result(error?this.message:this.phase,error);}
   updateResult(name,value){const el=this.querySelector(`[data-speed-${name}]`);if(el){el.textContent=nfmt(value);if(Number.isFinite(value))window.AWGMotion?.result(el);}}
-  setGauge(value,label,reset=false){
-    const v=Math.max(0,Number(value)||0);if(reset)this.cap=100;while(v>this.cap&&this.cap<100000)this.cap*=2;
-    this.querySelectorAll('[data-speed-tick]').forEach((el,i)=>{el.textContent=nfmt(this.cap*i/4);});
-    this.gauge.setAttribute('aria-valuemax',String(this.cap));this.gauge.setAttribute('aria-valuenow',String(Math.min(v,this.cap)));this.gauge.setAttribute('aria-valuetext',label);
-    const fraction=clamp(v/this.cap,0,1),target=-124+fraction*248;this.progress.setAttribute('d',fraction>0?arc(96,-124,target):'');
-    if(this.raf)cancelAnimationFrame(this.raf);this.raf=0;
-    if(!this.spring||this.reduced.matches){if(this.spring){this.spring.x=target;this.spring.to=target;this.spring.v=0;}this.needle.setAttribute('transform',`translate(120 115) rotate(${target.toFixed(2)})`);return;}
-    this.spring.to=target;let last=performance.now();const tick=now=>{if(!this.isConnected)return;const dt=Math.min(.034,Math.max(0,(now-last)/1000));last=now;const angle=this.spring.step(dt);this.needle.setAttribute('transform',`translate(120 115) rotate(${angle.toFixed(2)})`);if(Math.abs(angle-target)>.04||Math.abs(this.spring.v)>.08)this.raf=requestAnimationFrame(tick);else{this.needle.setAttribute('transform',`translate(120 115) rotate(${target.toFixed(2)})`);this.raf=0;}};this.raf=requestAnimationFrame(tick);
+  resetGauge(label){
+    // High dial values generate continuous effects. Park it between measurements.
+    this.cap=100;
+    this.current.textContent='—';
+    this.setGauge(0,label);
   }
-  live(value,phase){this.current.textContent=nfmt(value);this.setGauge(value,`${phase}: ${nfmt(value)} Мбит/с`);}
-  cancel(){if(!this.running)return;this.abortReason='user';this.controller?.abort();this.cancelButton.disabled=true;this.updateStatus('Останавливаем…','Отменяем текущий запрос.');}
+  setGauge(value,label,settled=false){
+    const v=Number.isFinite(value)?Math.max(0,value):0;
+    // The dial starts vibrating at 0.8 on its 0–2 scale. Keep the final
+    // reading in the first third (at most 0.7 after rounding).
+    const range=settled?3*v:v;
+    while(range>this.cap)this.cap*=2;
+    // Keep slow links visible on the dial's 20-step scale.
+    while(range>0&&range<this.cap/10&&this.cap>=1)this.cap/=10;
+    this.limit.textContent=nfmt(this.cap);
+    this.gauge.setAttribute('aria-valuemax',String(this.cap));
+    this.gauge.setAttribute('aria-valuenow',String(v));
+    this.gauge.setAttribute('aria-valuetext',label);
+    const level=Math.round(v/this.cap*20)/10;
+    if(this.dial.value!==level)this.dial.value=level;
+  }
+  live(value,phase,settled=false){
+    const reading=nfmt(value);
+    this.current.textContent=reading;
+    this.setGauge(value,`${phase}: ${reading} Мбит/с`,settled);
+  }
+  cancel(){
+    if(!this.running||this.controller.signal.aborted)return;
+    this.abortReason='user';
+    // Keep focus on Stop until the aborted request settles.
+    this.cancelButton.ariaDisabled='true';
+    this.controller.abort();
+    this.updateStatus('Останавливаем…','Отменяем текущий запрос.');
+  }
   async ping(parent){
     const scoped=scope(parent,PING_TIMEOUT_MS),times=[];
     try{for(let i=0;i<3;i++){const start=performance.now(),response=await request('/api/v1/speed/ping',{signal:scoped.signal});if(response.status!==204)throw new Error('Некорректный ответ проверки задержки');times.push(performance.now()-start);}}
@@ -80,11 +110,26 @@ class AWGSpeed extends HTMLElement{
   download(parent,id){return this.transfer(parent,id,false);}
   upload(parent,id,ping){return this.transfer(parent,id,true,ping);}
 
+  trackProgress(signal,start,upload){
+    // Both phases use their own transfer clock. Network reads can stall,
+    // and a completed half is only reported after the transfer succeeds.
+    let frame;
+    const paint=()=>{
+      const elapsed=performance.now()-start;
+      if(signal.aborted||elapsed>=TRANSFER_MS)return;
+      this.progress.set((upload?0.5:0)+elapsed/(2*TRANSFER_MS),true);
+      frame=requestAnimationFrame(paint);
+    };
+    frame=requestAnimationFrame(paint);
+    signal.addEventListener('abort',()=>cancelAnimationFrame(frame),{once:true});
+  }
+
   async transfer(parent,id,upload,ping=0){
     const payload=upload ? randomPayload(UPLOAD_MAX) : null;
     const start=performance.now(),deadline=start+TRANSFER_MS;
     const scoped=scope(parent,TRANSFER_MS);
     const signal=scoped.signal;
+    this.trackProgress(signal,start,upload);
     let bytes=0,lastPaint=start,uploadSize=8192;
     const count=n=>{
       const now=performance.now();
@@ -147,16 +192,49 @@ class AWGSpeed extends HTMLElement{
     return mbps(bytes,TRANSFER_MS);
   }
   async start(){
-    if(this.running)return;const id=++this.runId,controller=new AbortController(),hadStartFocus=document.activeElement===this.startButton;this.controller=controller;this.abortReason='';this.running=true;this.startButton.hidden=true;this.cancelButton.hidden=false;this.cancelButton.disabled=false;if(hadStartFocus)this.cancelButton.focus();
-    for(const key of ['ping','download','upload'])this.updateResult(key,NaN);this.current.textContent='—';this.setGauge(0,'Скорость пока не измерена',true);this.updateStatus('Измеряем задержку…','Проверяем время ответа сервера.');
+    if(this.running)return;
+    const id=++this.runId,controller=new AbortController(),hadStartFocus=document.activeElement===this.startButton;
+    this.controller=controller;this.abortReason='';this.running=true;
+    this.startButton.hidden=true;this.cancelButton.hidden=false;
+    if(hadStartFocus)this.cancelButton.focus();
+    for(const key of ['ping','download','upload'])this.updateResult(key,NaN);
+    this.progress.reset();
+    this.resetGauge('Скорость пока не измерена');
+    this.updateStatus('Измеряем задержку…','Проверяем время ответа сервера.');
     const timeout=setTimeout(()=>{this.abortReason='timeout';controller.abort();},OVERALL_TIMEOUT_MS);
     try{
-      const ping=await this.ping(controller.signal);if(this.runId!==id||!this.isConnected)return;this.updateResult('ping',ping);
-      this.updateStatus('Измеряем приём…','Получаем тестовые данные от сервера.');const down=await this.download(controller.signal,id);if(this.runId!==id||!this.isConnected)return;this.updateResult('download',down);this.live(down,'Приём');
-      this.updateStatus('Измеряем отдачу…','Отправляем тестовые данные на сервер.');this.current.textContent='—';this.setGauge(0,'Измерение отдачи',true);const up=await this.upload(controller.signal,id,ping);if(this.runId!==id||!this.isConnected)return;this.updateResult('upload',up);this.live(up,'Отдача');
-      this.updateStatus('Проверка завершена','Измерено соединение браузера с этим сервером.');const fx=window.SakugaFX;if(fx&&!fx.calm){const p=fx.at(this.gauge,.8,.25);fx.kira(p.x,p.y,{r:13,life:.65});}
-    }catch(e){if(this.runId!==id||!this.isConnected)return;if(controller.signal.aborted&&this.abortReason==='user')this.updateStatus('Проверка отменена','Проверку можно запустить снова.');else this.updateStatus('Не удалось завершить',controller.signal.aborted&&this.abortReason==='timeout'?'Превышено время проверки. Попробуйте ещё раз.':e.message||'Ошибка соединения с сервером.',true);}
-    finally{clearTimeout(timeout);if(this.runId===id&&this.isConnected){const hadFocus=document.activeElement===this.cancelButton;this.running=false;this.controller=null;this.startButton.hidden=false;this.cancelButton.hidden=true;this.cancelButton.disabled=false;if(hadFocus)this.startButton.focus();}}
+      const ping=await this.ping(controller.signal);
+      if(this.runId!==id||!this.isConnected)return;
+      this.updateResult('ping',ping);
+      this.updateStatus('Измеряем приём…','Получаем тестовые данные от сервера.');
+      const down=await this.download(controller.signal,id);
+      if(this.runId!==id||!this.isConnected)return;
+      this.progress.set(0.5,true);
+      this.updateResult('download',down);
+      this.updateStatus('Измеряем отдачу…','Отправляем тестовые данные на сервер.');
+      this.resetGauge('Измерение отдачи');
+      const up=await this.upload(controller.signal,id,ping);
+      if(this.runId!==id||!this.isConnected)return;
+      this.progress.set(1,true);
+      this.updateResult('upload',up);
+      this.live(up,'Отдача',true);
+      this.updateStatus('Скорость отдачи',`Проверка завершена. Приём ${nfmt(down)} Мбит/с, отдача ${nfmt(up)} Мбит/с.`);
+    }catch(e){
+      if(this.runId!==id||!this.isConnected)return;
+      if(controller.signal.aborted&&this.abortReason==='user')this.updateStatus('Проверка отменена','Проверку можно запустить снова.');
+      else this.updateStatus('Не удалось завершить',controller.signal.aborted&&this.abortReason==='timeout'?'Превышено время проверки. Попробуйте ещё раз.':e.message||'Ошибка соединения с сервером.',true);
+      this.progress.reset();
+      this.resetGauge(this.phase.textContent);
+    }
+    finally{
+      clearTimeout(timeout);
+      if(this.runId===id&&this.isConnected){
+        const hadFocus=document.activeElement===this.cancelButton;
+        this.running=false;this.controller=null;
+        this.startButton.hidden=false;this.cancelButton.hidden=true;this.cancelButton.ariaDisabled=null;
+        if(hadFocus)this.startButton.focus();
+      }
+    }
   }
 }
 if(!customElements.get('awg-speed'))customElements.define('awg-speed',AWGSpeed);

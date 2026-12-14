@@ -24,7 +24,7 @@ func findList(lists []source, id string) int {
 func (s *service) prepare(ctx context.Context, item source, text string) (source, error) {
 	if item.URL != "" {
 		var err error
-		text, err = s.fetch(ctx, item.URL)
+		text, err = s.fetch(ctx, item.URL, maxSourceBytes)
 		if err != nil {
 			return item, err
 		}

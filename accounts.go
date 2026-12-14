@@ -1,0 +1,252 @@
+package main
+
+import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"syscall"
+	"unicode/utf8"
+)
+
+const (
+	administrator = "administrator"
+	moderator     = "moderator"
+	primaryID     = "admin"
+)
+
+// Only identities, never stored credentials, cross the HTTP boundary.
+type identity struct {
+	ID       string `json:"id"`
+	Username string `json:"username"`
+	Role     string `json:"role"`
+}
+
+type account struct {
+	ID   string
+	Role string
+	credential
+}
+
+func (a account) public() identity { return identity{a.ID, a.Username, a.Role} }
+func (a account) version() [32]byte {
+	b, _ := json.Marshal(a)
+	return sha256.Sum256(b)
+}
+
+func (c credential) matches(password string) bool {
+	return subtle.ConstantTimeCompare(c.Hash, passwordHash(password, c.Salt)) == 1
+}
+
+func newCredential(name, password string) credential {
+	salt := randomBytes(16)
+	return credential{Username: name, Salt: salt, Hash: passwordHash(password, salt)}
+}
+
+// The original admin.json is a valid one-account store. The primary account
+// has a stable ID and an implicit administrator role even when renamed by init.
+type accountBook struct {
+	credential
+	Accounts []account `json:",omitempty"`
+	// Remember the last applied WEB_PASSWORD verifier so a restart with an
+	// unchanged environment cannot undo a password change made in the UI.
+	Configured *credential `json:",omitempty"`
+}
+
+func (b *accountBook) primary() account {
+	return account{primaryID, administrator, b.credential}
+}
+
+func (b *accountBook) lookup(id string) (account, bool) {
+	if id == primaryID {
+		return b.primary(), true
+	}
+	for _, a := range b.Accounts {
+		if a.ID == id {
+			return a, true
+		}
+	}
+	return account{}, false
+}
+
+func (b *accountBook) find(name string) (account, bool) {
+	if strings.EqualFold(name, b.Username) {
+		return b.primary(), true
+	}
+	for _, a := range b.Accounts {
+		if strings.EqualFold(name, a.Username) {
+			return a, true
+		}
+	}
+	return account{}, false
+}
+
+func (b *accountBook) identities() []identity {
+	list := make([]identity, 1, len(b.Accounts)+1)
+	list[0] = b.primary().public()
+	for _, a := range b.Accounts {
+		list = append(list, a.public())
+	}
+	return list
+}
+
+var loginName = regexp.MustCompile(`^[\p{L}\p{Nd}_.-]{1,64}$`)
+
+func validPassword(s string) bool {
+	n := utf8.RuneCountInString(s)
+	return n >= 14 && n <= 256 && strings.TrimSpace(s) != "" && !strings.ContainsAny(s, "\x00\r\n")
+}
+
+func readAuthFile(dir, name string) ([]byte, error) {
+	// Both init (root) and web (unprivileged) use this volume. Never let a
+	// symlink in the writable directory redirect a privileged file operation.
+	f, err := os.OpenFile(filepath.Join(dir, name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("invalid auth file")
+	}
+	return io.ReadAll(f)
+}
+
+func loadAccounts(dir string) (*accountBook, error) {
+	raw, err := readAuthFile(dir, "admin.json")
+	if err != nil {
+		return nil, err
+	}
+	var b accountBook
+	if err = json.Unmarshal(raw, &b); err != nil {
+		return nil, err
+	}
+	valid := func(c credential) bool { return len(c.Salt) == 16 && len(c.Hash) == 32 }
+	if !valid(b.credential) || !validName(b.Username) || (b.Configured != nil && !valid(*b.Configured)) {
+		return nil, errors.New("invalid primary credential")
+	}
+	ids := map[string]bool{primaryID: true}
+	for _, a := range b.Accounts {
+		if a.ID == "" || ids[a.ID] || !valid(a.credential) || !loginName.MatchString(a.Username) || (a.Role != administrator && a.Role != moderator) {
+			return nil, errors.New("invalid account")
+		}
+		ids[a.ID] = true
+	}
+	return &b, nil
+}
+
+// Writers in init and web share the same directory lock. Readers see either
+// the previous complete file or the new one, without waiting on Argon2.
+func lockAccounts(dir string) (*os.File, error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func writeAuthFile(dir, name string, data []byte, appOwned bool) error {
+	f, err := os.CreateTemp(dir, ".auth-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(data); err == nil && appOwned && os.Geteuid() == 0 {
+		err = f.Chown(10001, 10001)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), filepath.Join(dir, name))
+}
+
+func (b *accountBook) save(dir string) error {
+	raw, err := json.Marshal(b)
+	if err != nil {
+		return err
+	}
+	return writeAuthFile(dir, "admin.json", raw, true)
+}
+
+func initializeAccounts(dir, user, pw string) error {
+	if !validName(user) {
+		return errors.New("invalid WEB_USERNAME")
+	}
+	lock, err := lockAccounts(dir)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	b, err := loadAccounts(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		b = &accountBook{}
+		if pw == "" {
+			initial := token()
+			if err = writeAuthFile(dir, "bootstrap", []byte(initial), false); err != nil {
+				return err
+			}
+			b.credential = newCredential(user, initial)
+		}
+	} else if err != nil {
+		return fmt.Errorf("read accounts: %w", err)
+	}
+	for _, a := range b.Accounts {
+		if strings.EqualFold(user, a.Username) {
+			return errors.New("WEB_USERNAME conflicts with an existing account")
+		}
+	}
+	b.Username = user
+	if pw == "" {
+		b.Configured = nil
+	} else {
+		if len(pw) < 14 {
+			return errors.New("WEB_PASSWORD must be at least 14 bytes")
+		}
+		if b.Configured == nil || !b.Configured.matches(pw) {
+			if len(b.Hash) == 0 || !b.matches(pw) {
+				b.credential = newCredential(user, pw)
+			}
+			applied := b.credential
+			b.Configured = &applied
+		}
+	}
+	// Keep the initial login usable until the replacement is on disk.
+	if err := b.save(dir); err != nil {
+		return err
+	}
+	if pw != "" {
+		return removeBootstrap(dir)
+	}
+	return nil
+}
+
+func removeBootstrap(dir string) error {
+	err := os.Remove(filepath.Join(dir, "bootstrap"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func bootstrapPassword(dir string) (string, error) {
+	raw, err := readAuthFile(dir, "bootstrap")
+	if err == nil {
+		if b, err := loadAccounts(dir); err == nil && b.matches(string(raw)) {
+			return string(raw), nil
+		}
+	}
+	return "", errors.New("bootstrap password unavailable. Set a new WEB_PASSWORD in .env to recover access")
+}
