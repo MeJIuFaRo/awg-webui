@@ -46,6 +46,7 @@ type listPatch struct {
 }
 
 func (s *service) setList(ctx context.Context, id string, patch listPatch) error {
+	generation := s.restored.Load()
 	item := source{ID: newID(), Enabled: true}
 	if id != "" {
 		lists := s.current().cfg.Lists
@@ -86,6 +87,9 @@ func (s *service) setList(ctx context.Context, id string, patch listPatch) error
 		return errors.New("укажите непустой URL или текст списка")
 	}
 	return s.change(func(cfg *config) error {
+		if generation != s.restored.Load() {
+			return errListChanged
+		}
 		if id == "" {
 			if len(cfg.Lists) >= 32 {
 				return errors.New("допустимо до 32 списков")
@@ -130,6 +134,7 @@ func (s *service) refresh(ctx context.Context, id string, onlyMissing bool) erro
 		return errors.New("списки DNS уже обновляются")
 	}
 	defer s.refreshing.Unlock()
+	generation := s.restored.Load()
 	lists := s.current().cfg.Lists
 	if id != "" {
 		i := findList(lists, id)
@@ -143,6 +148,9 @@ func (s *service) refresh(ctx context.Context, id string, onlyMissing bool) erro
 	}
 	var lastErr error
 	for _, old := range lists {
+		if generation != s.restored.Load() {
+			return errListChanged
+		}
 		if old.URL == "" || (onlyMissing && old.Count > 0) {
 			continue
 		}
@@ -152,7 +160,7 @@ func (s *service) refresh(ctx context.Context, id string, onlyMissing bool) erro
 		next, err := s.prepare(ctx, old, "")
 		publish := func(cfg *config) error {
 			i := findList(cfg.Lists, old.ID)
-			if i < 0 || cfg.Lists[i] != old {
+			if generation != s.restored.Load() || i < 0 || cfg.Lists[i] != old {
 				return errListChanged
 			}
 			cfg.Lists[i] = next

@@ -1,0 +1,127 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+var errRecoveryPending = errors.New("откат не завершён. Изменения заблокированы до перезапуска службы web и завершения отката")
+
+// Keep serving reads, but never let a later recovery silently discard writes
+// or let the collector prune history using a partially restored client list.
+func (s *webServer) pauseForRecovery() error {
+	s.recoveryPending = true
+	if s.stopTraffic != nil {
+		s.stopTraffic()
+	}
+	return errRecoveryPending
+}
+
+// The previous settings must survive a web process crash between updates
+// to the DNS and AWG sockets. Only a fully synced archive becomes pending.
+func (b backupServices) journal(accounts bool) string {
+	name := ".restore-pending.tar"
+	if accounts {
+		name = ".restore-accounts-pending.tar"
+	}
+	return filepath.Join(b.dir, name)
+}
+
+func syncFolder(dir string) error {
+	f, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	return f.Sync()
+}
+
+func (b backupServices) pendingRestore() bool {
+	for _, include := range []bool{false, true} {
+		if _, err := os.Lstat(b.journal(include)); !os.IsNotExist(err) {
+			return true
+		}
+	}
+	return false
+}
+
+func (b backupServices) beginRestore(a *configArchive, accounts bool) error {
+	if b.pendingRestore() {
+		return errRecoveryPending
+	}
+	f, err := os.CreateTemp(b.dir, ".rollback-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if err = a.writeTo(f); err == nil {
+		err = f.Sync()
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	if err = os.Rename(f.Name(), b.journal(accounts)); err != nil {
+		return err
+	}
+	return syncFolder(b.dir)
+}
+
+func (b backupServices) finishRestore(accounts bool) error {
+	if err := os.Remove(b.journal(accounts)); err != nil {
+		return err
+	}
+	return syncFolder(b.dir)
+}
+
+// Invoked before serving HTTP or polling the client roster. Do not start
+// collecting traffic against a partially restored set of clients.
+func (b backupServices) recover(s *webServer) error {
+	for _, include := range []bool{false, true} {
+		path := b.journal(include)
+		stat, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil || !stat.Mode().IsRegular() || stat.Mode().Perm() != 0600 {
+			return errArchive
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		a, err := newConfigArchive(b.dir)
+		if err != nil {
+			return err
+		}
+		defer a.close()
+		if err = a.readFrom(f); err != nil {
+			return err
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		_, book, err := b.validate(ctx, a)
+		if err != nil {
+			return err
+		}
+		if err = sendBackup(ctx, b.dns, "restore", a.dns, false, false, nil); err != nil {
+			return err
+		}
+		if err = sendBackup(ctx, b.agent, "restore", a.vpn, true, false, &vpnSummary{}); err != nil {
+			return err
+		}
+		if include {
+			if err = s.replaceAccounts(book, true); err != nil {
+				return err
+			}
+		}
+		if err = b.finishRestore(include); err != nil {
+			return err
+		}
+	}
+	// The process may have exited after committing but before cleanup.
+	return discardStagedBootstrap(s.authDir)
+}

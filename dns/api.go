@@ -93,6 +93,9 @@ func (rule *rule) UnmarshalJSON(data []byte) error {
 
 func (s *service) control() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /backup", s.exportBackup)
+	mux.HandleFunc("POST /backup/validate", s.receiveBackup)
+	mux.HandleFunc("POST /backup/restore", s.receiveBackup)
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		respond(w, http.StatusOK, map[string]bool{"ok": true})
 	})

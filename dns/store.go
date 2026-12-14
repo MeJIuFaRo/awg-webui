@@ -61,6 +61,8 @@ type service struct {
 	fetch          func(context.Context, string, int64) (string, error)
 	mutate         sync.Mutex
 	refreshing     sync.Mutex
+	backupMu       sync.Mutex
+	restored       atomic.Uint64
 	mu             sync.RWMutex
 	active         *snapshot
 	exemptMu       sync.Mutex

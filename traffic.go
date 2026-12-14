@@ -152,6 +152,24 @@ func (h *trafficHistory) open() (*sql.DB, error) {
 			PRIMARY KEY(client,minute)
 		) WITHOUT ROWID;
 		CREATE INDEX IF NOT EXISTS client_traffic_expiry ON client_traffic_minutes(minute,time);
+		CREATE TABLE IF NOT EXISTS client_traffic(
+			client BLOB NOT NULL, time INTEGER NOT NULL, rx REAL NOT NULL, tx REAL NOT NULL,
+			PRIMARY KEY(client,time)
+		) WITHOUT ROWID;
+		CREATE INDEX IF NOT EXISTS client_traffic_time ON client_traffic(time);
+		-- Seed once from any imported measurements. Keep counts in the same
+		-- transaction so the rolling budget never requires a full table scan.
+		CREATE TABLE IF NOT EXISTS client_traffic_counts AS
+			SELECT client, COUNT(*) AS n FROM client_traffic GROUP BY client;
+		CREATE UNIQUE INDEX IF NOT EXISTS client_traffic_counts_client ON client_traffic_counts(client);
+		CREATE TRIGGER IF NOT EXISTS client_traffic_insert AFTER INSERT ON client_traffic BEGIN
+			INSERT INTO client_traffic_counts(client,n) VALUES(NEW.client,1)
+			ON CONFLICT(client) DO UPDATE SET n=n+1;
+		END;
+		CREATE TRIGGER IF NOT EXISTS client_traffic_delete AFTER DELETE ON client_traffic BEGIN
+			UPDATE client_traffic_counts SET n=n-1 WHERE client=OLD.client;
+			DELETE FROM client_traffic_counts WHERE client=OLD.client AND n=0;
+		END;
 		INSERT INTO traffic_minutes(minute,time,rx_sum,tx_sum,samples)
 		SELECT time/60000, MAX(time), SUM(rx), SUM(tx), COUNT(*)
 		FROM traffic WHERE NOT EXISTS (SELECT 1 FROM traffic_minutes)
@@ -214,7 +232,7 @@ func (h *trafficHistory) recordBatch(ctx context.Context, now int64, p *trafficP
 	return tx.Commit()
 }
 
-func (h *trafficHistory) collect(ctx context.Context, client *http.Client) {
+func (h *trafficHistory) collect(ctx context.Context, client *http.Client, configMu *sync.RWMutex) {
 	ticker := time.NewTicker(trafficInterval)
 	defer ticker.Stop()
 	defer h.close()
@@ -222,7 +240,12 @@ func (h *trafficHistory) collect(ctx context.Context, client *http.Client) {
 	var previous trafficSample
 	var failed bool
 	for {
-		next := readTraffic(ctx, client)
+		// A temporary client roster during restore must never prune history.
+		var next trafficSnapshot
+		if configMu.TryRLock() {
+			next = readTraffic(ctx, client)
+			configMu.RUnlock()
+		}
 		// Prune the rolling window even when the agent is down. An invalid
 		// sample also clears the baseline so recovery cannot bridge the gap.
 		now := time.Now().UnixMilli()
@@ -317,7 +340,7 @@ func (h *trafficHistory) handle(w http.ResponseWriter, r *http.Request) {
 	case id != "" && q.Has("minutes"):
 		points, err = h.clientSummary(ctx, id, now, window, step)
 	case id != "":
-		points = h.clients.points(id, now, since)
+		points = h.clientPoints(ctx, id, now, since)
 	case q.Has("minutes"):
 		points, err = h.summary(ctx, now, window, step)
 	default:

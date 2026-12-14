@@ -1,0 +1,66 @@
+sakuga-accordion {
+  display:block; min-width:0; width:100%;
+  overflow:clip; overflow-clip-margin:10px;
+  font-family:var(--font-heading); --sk-card:var(--surface-alt);
+}
+/* Keep the vendor's 34 / 256 horizontal SVG gutters outside the buttons. */
+sakuga-accordion::part(frame) {left:-13.28125%; right:auto; width:126.5625%}
+sakuga-accordion::part(bg), sakuga-accordion::part(out) {
+  stroke:var(--sk-btn-line); stroke-width:1.5; vector-effect:non-scaling-stroke;
+}
+sakuga-accordion::part(sh) {transform:translate(-3px,-3px)}
+sakuga-accordion::part(hdr-fill), sakuga-accordion::part(fold) {fill:var(--purple-soft)}
+sakuga-accordion::part(header), sakuga-accordion::part(option) {
+  width:100%; min-width:0; gap:6px; padding:6px 12px;
+  font:750 13px/1.2 var(--font-heading); color:var(--ink);
+  overflow-wrap:anywhere; text-align:left; cursor:pointer;
+}
+sakuga-accordion::part(header) {border-radius:11px}
+sakuga-accordion::part(hdr-txt) {min-width:0; opacity:1}
+sakuga-accordion::part(chev-wrap) {flex:none; width:18px; transform:none}
+sakuga-accordion::part(chev) {stroke:var(--purple)}
+sakuga-accordion::part(body) {overflow:clip}
+sakuga-accordion::part(rows) {border-top:1px solid var(--sk-soft)}
+sakuga-accordion::part(option) {
+  min-height:40px; background:transparent; border:0;
+  border-bottom:1px solid var(--line); border-radius:8px;
+}
+sakuga-accordion::part(option)::after {
+  content:""; flex:none; width:6px; height:11px;
+  border:solid transparent; border-width:0 2px 2px 0;
+  margin:0 5px 3px 0; transform:rotate(45deg);
+}
+sakuga-accordion::part(selected) {color:var(--purple); font-weight:850}
+sakuga-accordion::part(selected)::after {border-color:currentColor}
+sakuga-accordion::part(option):hover, sakuga-accordion::part(option):focus-visible {
+  background:var(--purple-soft);
+}
+sakuga-accordion::part(header):focus-visible, sakuga-accordion::part(option):focus-visible {
+  outline:2px solid var(--purple); outline-offset:-3px;
+}
+.field .choice-error {color:var(--red); font-weight:650}
+.field .choice-error:empty {display:none}
+.field:has(.choice-error:not(:empty)) sakuga-accordion::part(out) {stroke:var(--red)}
+.dns-import-choice {align-items:start}
+.dns-import-choice sakuga-tooltip {margin-top:7px}
+@container awg-ui (max-width:285px) {
+  .dns-import-choice {grid-template-columns:minmax(0,1fr) 34px; gap:6px}
+  sakuga-accordion::part(header), sakuga-accordion::part(option) {
+    gap:3px; padding:3px 6px; font-size:11.5px;
+  }
+  sakuga-accordion::part(chev-wrap) {width:16px}
+}
+@media (prefers-reduced-motion:reduce) {
+  sakuga-accordion::part(frame), sakuga-accordion::part(spin-arc) {display:none}
+  sakuga-accordion::part(card) {
+    transform:none!important; border:1.5px solid var(--sk-btn-line); border-radius:11px;
+    background:var(--sk-card); box-shadow:2px 3px 0 var(--sk-soft);
+  }
+  sakuga-accordion::part(body) {height:0!important}
+  sakuga-accordion[data-open]::part(body) {height:auto!important}
+  sakuga-accordion::part(chev-wrap), sakuga-accordion::part(rows), sakuga-accordion::part(option) {
+    opacity:1; transform:none; transition:none;
+  }
+  sakuga-accordion::part(chev) {transform:none!important}
+  sakuga-accordion[data-open]::part(chev) {transform:rotate(180deg)!important}
+}

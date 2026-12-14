@@ -20,7 +20,6 @@ button,a{-webkit-tap-highlight-color:transparent}button{color:inherit}a{color:in
 body{overflow-x:clip}
 sakuga-button svg{display:inline-block;width:15px;height:15px;vertical-align:-3px;margin-right:4px}
 :root{background:var(--bg)}
-#client-search{padding-left:38px}
 .page-head sakuga-button{overflow:clip;overflow-clip-margin:48px}
 @container awg-ui (max-width:600px){.page-head sakuga-button{overflow-clip-margin:12px}}
 @container awg-ui (max-width:600px){.modal-inner:has(.profile-qr){padding-inline:12px}}
@@ -81,7 +80,7 @@ html{scroll-behavior:auto}
 /* Zoom the entire UI, including dialogs. Leave Sakuga's viewport canvas
    in device coordinates, as required by its input and effects API. */
 .ui-frame{
-  --ui-scale:1.2;
+  --ui-scale:1;
   --ui-width:calc(100vw / var(--ui-scale));
   --ui-height:calc(100dvh / var(--ui-scale));
   zoom:var(--ui-scale);
@@ -104,11 +103,9 @@ canvas.sakuga-fx[popover]::backdrop,.toasts[popover]::backdrop{background:transp
 }
 .topbar{gap:10px}
 .topbar-title,.topbar-actions{min-width:0}
-.scale-controls,.periods{display:inline-flex;align-items:center;padding:3px;gap:2px;background:var(--surface-alt);border:1px solid var(--line);border-radius:11px}
-.scale-controls button,.periods button{min-height:28px;padding:0 8px;border:0;border-radius:7px;background:transparent;color:var(--ink);font-weight:700;white-space:nowrap;line-height:1.1}
-.scale-controls button{font-size:17px;min-width:28px;padding:0 5px}
-#scale-reset{font-size:11px;min-width:46px;font-variant-numeric:tabular-nums}
-.scale-controls button:not(:disabled):hover,.periods button:hover{background:var(--purple-soft);color:var(--purple)}
+.periods{display:inline-flex;align-items:center;padding:3px;gap:2px;background:var(--surface-alt);border:1px solid var(--line);border-radius:11px}
+.periods button{min-height:28px;padding:0 8px;border:0;border-radius:7px;background:transparent;color:var(--ink);font-weight:700;white-space:nowrap;line-height:1.1}
+.periods button:hover{background:var(--purple-soft);color:var(--purple)}
 .chart-toolbar,.chart-caption{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;font-size:10px;color:var(--chart-label)}
 .chart-toolbar{margin:2px 0 16px}
 .chart-caption{margin-bottom:16px}
@@ -173,9 +170,6 @@ canvas.sakuga-fx[popover]::backdrop,.toasts[popover]::backdrop{background:transp
  .panel{padding:14px}
  .topbar-actions{gap:4px}
  .topbar .icon-button{width:30px;height:32px}
- .scale-controls{padding:1px;gap:0}
- .scale-controls button{min-width:26px}
- #scale-reset{min-width:40px;padding:0 2px}
  .metric-card{padding:10px;min-height:112px}
  .metric-value{font-size:18px;letter-spacing:-.4px}
  .metric-label{font-size:10px}
@@ -202,6 +196,14 @@ canvas.sakuga-fx[popover]::backdrop,.toasts[popover]::backdrop{background:transp
  .detail-row strong{min-width:0}
 }
 @container awg-ui (max-width:285px){
+ .switch-line{flex-wrap:wrap;gap:8px}
+ .switch-line>div,.panel-head>div,.detail-row>span{min-width:0;overflow-wrap:anywhere}
+ .panel .button,.modal .button{padding-inline:7px;white-space:normal;overflow-wrap:anywhere}
+ .form-grid,.login-card,.modal-inner{min-width:0;overflow-wrap:anywhere}
+ .form-grid{grid-template-columns:minmax(0,1fr)}
+ .login-card,.modal-inner{padding:12px}
+ .login-card{width:calc(var(--ui-width) - 24px)}
+ .login-card .brand-copy{min-width:0}
  .topbar{flex-wrap:wrap;gap:4px}
  .topbar-actions{justify-content:space-between;flex:1 1 100%}
  .summary-grid{grid-template-columns:1fr}

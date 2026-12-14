@@ -20,13 +20,14 @@ import (
 )
 
 type agent struct {
-	warp    warpManager
-	mu      sync.Mutex
-	restart chan struct{}
-	c       config
-	keys    map[string]string
-	s       *store
-	started time.Time
+	warp         warpManager
+	mu           sync.Mutex
+	restart      chan struct{}
+	c            config
+	installation config
+	keys         map[string]string
+	s            *store
+	started      time.Time
 }
 
 func command(name string, args ...string) (string, error) {
@@ -244,7 +245,7 @@ func collectPeerStats(list []peer, show func(string) (string, error)) (rx, tx ui
 func (a *agent) stats(w http.ResponseWriter, list []peer) {
 	rx, tx, healthy := collectPeerStats(list, showPeerStats)
 	c := a.c
-	respond(w, 200, object{"clients": list, "host": c.Host, "port": c.Port, "healthy": healthy, "rx": rx, "tx": tx, "uptime": int(time.Since(a.started).Seconds()), "version": "3.1", "mtu": c.MTU, "dns": c.DNS, "subnet": c.Subnet})
+	respond(w, 200, object{"clients": list, "host": c.Host, "panelHost": a.installation.Host, "port": c.Port, "healthy": healthy, "rx": rx, "tx": tx, "uptime": int(time.Since(a.started).Seconds()), "version": "3.1", "mtu": c.MTU, "dns": c.DNS, "subnet": c.Subnet})
 }
 func (a *agent) mutate(old, next []peer, p peer, remove bool) error {
 	tx, e := a.s.db.Begin()
@@ -425,6 +426,7 @@ func agentMain() error {
 		return e
 	}
 	s, e := openStore("/state/peers.db", k["master"])
+	delete(k, "master")
 	if e != nil {
 		return e
 	}
@@ -435,14 +437,18 @@ func agentMain() error {
 	}
 	pfx := netip.MustParsePrefix(c.Subnet)
 	for _, p := range peers {
-		if !pfx.Contains(netip.MustParseAddr(p.IP)) {
+		ip, err := netip.ParseAddr(p.IP)
+		if err != nil || !pfx.Contains(ip) {
 			return errors.New("subnet excludes existing peer")
 		}
 	}
 	if e = networkReady(peers); e != nil {
 		return e
 	}
-	a := &agent{c: c, keys: k, s: s, restart: make(chan struct{}, 1)}
+	a := &agent{c: c, installation: c, keys: k, s: s, restart: make(chan struct{}, 1)}
+	if err := a.loadRestoredServer(); err != nil {
+		return err
+	}
 	for {
 		if err := a.serveDevice(); err != nil {
 			return err
@@ -503,6 +509,7 @@ func (a *agent) serveDevice() error {
 	}
 	a.started = time.Now()
 	mux := http.NewServeMux()
+	a.registerConfigBackup(mux)
 	for _, path := range agentRoutes {
 		mux.HandleFunc(path, a.handle)
 	}

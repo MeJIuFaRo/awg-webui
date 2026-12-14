@@ -21,7 +21,7 @@ func passwordHash(password string, salt []byte) []byte {
 	return argon2.IDKey([]byte(password), salt, 3, 48*1024, 1, 32)
 }
 func initAuth() error {
-	return initializeAccounts("/auth", env("WEB_USERNAME", "admin"), os.Getenv("WEB_PASSWORD"))
+	return initializeAccounts("/auth", "/secret", env("WEB_USERNAME", "admin"), os.Getenv("WEB_PASSWORD"))
 }
 func caddy(host, email string, staging bool) (string, error) {
 	dir := "https://acme-v02.api.letsencrypt.org/directory"
@@ -129,7 +129,7 @@ func run() error {
 	case "init":
 		return initialize()
 	case "password":
-		password, e := bootstrapPassword("/auth")
+		password, e := bootstrapPassword("/auth", "/secret")
 		if e != nil {
 			return e
 		}

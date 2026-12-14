@@ -3,14 +3,18 @@ package main
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/ecdh"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	_ "github.com/mattn/go-sqlite3"
+	"fmt"
 	"net/netip"
+	"os"
 	"strings"
 	"unicode/utf8"
+
+	_ "github.com/mattn/go-sqlite3"
 )
 
 type peer struct {
@@ -29,47 +33,154 @@ type peer struct {
 }
 
 type store struct {
-	db  *sql.DB
-	box cipher.AEAD
+	db *sql.DB
 }
 
+const clientSchema = `(
+	id TEXT PRIMARY KEY, name TEXT UNIQUE COLLATE NOCASE NOT NULL, ip TEXT UNIQUE NOT NULL,
+	enabled INTEGER, filter INTEGER,
+	private_key TEXT NOT NULL, public_key TEXT NOT NULL, preshared_key TEXT NOT NULL
+)`
+
 func openStore(path, master string) (*store, error) {
-	key, e := base64.StdEncoding.DecodeString(master)
-	if e != nil {
-		return nil, e
-	}
-	block, e := aes.NewCipher(key)
-	if e != nil {
-		return nil, e
-	}
-	box, e := cipher.NewGCMWithRandomNonce(block)
-	if e != nil {
-		return nil, e
-	}
 	db, e := sql.Open("sqlite3", path+"?_busy_timeout=5000&_journal_mode=WAL&_synchronous=FULL&_secure_delete=on")
 	if e != nil {
 		return nil, e
 	}
 	db.SetMaxOpenConns(1)
-	_, e = db.Exec("CREATE TABLE IF NOT EXISTS clients(id TEXT PRIMARY KEY, name TEXT UNIQUE COLLATE NOCASE NOT NULL, ip TEXT UNIQUE NOT NULL, enabled INTEGER, filter INTEGER, keys BLOB NOT NULL)")
-	if e != nil {
+	if e = initStore(db, path, master); e != nil {
 		db.Close()
 		return nil, e
 	}
-	// A separate table keeps the previous client schema readable on rollback.
-	// Existing peers have no exclusion, so new and old clients default to WARP.
-	if _, e = db.Exec(`CREATE TABLE IF NOT EXISTS warp_exempt (id TEXT PRIMARY KEY);
+	return &store{db}, nil
+}
+
+func initStore(db *sql.DB, path, master string) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var columns string
+	if err = tx.QueryRow(`SELECT coalesce(group_concat(name),'') FROM
+		(SELECT name FROM pragma_table_info('clients') ORDER BY cid)`).Scan(&columns); err != nil {
+		return err
+	}
+	// SQLite may have created the database or its WAL with the default umask.
+	// Restrict both new and pre-existing files before any plaintext writes.
+	if path != ":memory:" {
+		for _, suffix := range []string{"", "-wal", "-shm"} {
+			if err = os.Chmod(path+suffix, 0600); err != nil && !(suffix != "" && os.IsNotExist(err)) {
+				return err
+			}
+		}
+	}
+	switch columns {
+	case "":
+		_, err = tx.Exec("CREATE TABLE clients " + clientSchema)
+	case "id,name,ip,enabled,filter,keys":
+		err = migratePeerKeys(tx, master)
+	case "id,name,ip,enabled,filter,private_key,public_key,preshared_key":
+		// Already migrated. Never require the old master key again.
+	default:
+		return errors.New("unsupported clients schema")
+	}
+	if err != nil {
+		return err
+	}
+	// Recreate the cleanup trigger after replacing the legacy clients table.
+	// Existing WARP settings and exemptions stay in their original tables.
+	if _, err = tx.Exec(`CREATE TABLE IF NOT EXISTS warp_exempt (id TEXT PRIMARY KEY);
 		CREATE TABLE IF NOT EXISTS warp_settings (id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL, consent INTEGER NOT NULL);
 		INSERT OR IGNORE INTO warp_settings VALUES(1,0,0);
-		CREATE TRIGGER IF NOT EXISTS cleanup_warp AFTER DELETE ON clients BEGIN DELETE FROM warp_exempt WHERE id=OLD.id; END;`); e != nil {
-		db.Close()
-		return nil, e
+		CREATE TRIGGER IF NOT EXISTS cleanup_warp AFTER DELETE ON clients BEGIN DELETE FROM warp_exempt WHERE id=OLD.id; END;`); err != nil {
+		return err
 	}
-	return &store{db, box}, nil
+	return tx.Commit()
+}
+
+func validPeerKeys(private, public, psk string) bool {
+	if len(private) != 44 || len(psk) != 44 {
+		return false
+	}
+	encoding := base64.StdEncoding.Strict()
+	raw, err := encoding.DecodeString(private)
+	if err != nil {
+		return false
+	}
+	key, err := ecdh.X25519().NewPrivateKey(raw)
+	if err != nil || base64.StdEncoding.EncodeToString(key.PublicKey().Bytes()) != public {
+		return false
+	}
+	raw, err = encoding.DecodeString(psk)
+	return err == nil && len(raw) == 32
+}
+
+// Only legacy rows need AES-GCM. Stream into a different table to keep memory
+// bounded and preserve row IDs even when earlier peers have been deleted.
+func migratePeerKeys(tx *sql.Tx, master string) error {
+	if _, err := tx.Exec("CREATE TABLE clients_plain " + clientSchema); err != nil {
+		return err
+	}
+	rows, err := tx.Query("SELECT rowid,id,name,ip,enabled,filter,keys FROM clients ORDER BY rowid")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	insert, err := tx.Prepare(`INSERT INTO clients_plain(rowid,id,name,ip,enabled,filter,private_key,public_key,preshared_key)
+		VALUES(?,?,?,?,?,?,?,?,?)`)
+	if err != nil {
+		return err
+	}
+	defer insert.Close()
+	var box cipher.AEAD
+	for rows.Next() {
+		if box == nil {
+			key, err := base64.StdEncoding.DecodeString(master)
+			if err != nil || len(key) != 32 {
+				return errors.New("legacy clients require the original master key from defaults.json")
+			}
+			block, err := aes.NewCipher(key)
+			if err != nil {
+				return err
+			}
+			box, err = cipher.NewGCMWithRandomNonce(block)
+			if err != nil {
+				return err
+			}
+		}
+		var rowid int64
+		var p peer
+		var blob []byte
+		if err = rows.Scan(&rowid, &p.ID, &p.Name, &p.IP, &p.Enabled, &p.Filter, &blob); err != nil {
+			return err
+		}
+		ip, err := netip.ParseAddr(p.IP)
+		if err != nil || !ip.Is4() || p.ID == "" || !validName(p.Name) {
+			return fmt.Errorf("invalid legacy client at row %d", rowid)
+		}
+		raw, err := box.Open(nil, nil, blob, []byte(p.ID))
+		if err != nil {
+			return fmt.Errorf("cannot decrypt legacy client at row %d: check defaults.json and peers.db", rowid)
+		}
+		var keys []string
+		if json.Unmarshal(raw, &keys) != nil || len(keys) != 3 || !validPeerKeys(keys[0], keys[1], keys[2]) {
+			return fmt.Errorf("invalid legacy client keys at row %d", rowid)
+		}
+		if _, err = insert.Exec(rowid, p.ID, p.Name, p.IP, p.Enabled, p.Filter, keys[0], keys[1], keys[2]); err != nil {
+			return err
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	_, err = tx.Exec("DROP TABLE clients; ALTER TABLE clients_plain RENAME TO clients")
+	return err
 }
 
 func (s *store) all() ([]peer, error) {
-	rows, e := s.db.Query("SELECT id,name,ip,enabled,filter,keys,id NOT IN (SELECT id FROM warp_exempt) FROM clients ORDER BY rowid")
+	rows, e := s.db.Query(`SELECT id,name,ip,enabled,filter,private_key,public_key,preshared_key,
+		id NOT IN (SELECT id FROM warp_exempt) FROM clients ORDER BY rowid`)
 	if e != nil {
 		return nil, e
 	}
@@ -77,28 +188,23 @@ func (s *store) all() ([]peer, error) {
 	list := []peer{}
 	for rows.Next() {
 		var p peer
-		var encrypted []byte
-		if e = rows.Scan(&p.ID, &p.Name, &p.IP, &p.Enabled, &p.Filter, &encrypted, &p.Warp); e != nil {
+		if e = rows.Scan(&p.ID, &p.Name, &p.IP, &p.Enabled, &p.Filter, &p.Private, &p.Public, &p.PSK, &p.Warp); e != nil {
 			return nil, e
 		}
-		raw, e := s.box.Open(nil, nil, encrypted, []byte(p.ID))
-		if e != nil {
-			return nil, e
-		}
-		var keys [3]string
-		if e = json.Unmarshal(raw, &keys); e != nil {
-			return nil, e
-		}
-		p.Private, p.Public, p.PSK = keys[0], keys[1], keys[2]
 		list = append(list, p)
 	}
 	return list, rows.Err()
 }
 
 func (s *store) save(tx *sql.Tx, p peer) error {
-	raw, _ := json.Marshal([3]string{p.Private, p.Public, p.PSK})
-	encrypted := s.box.Seal(nil, nil, raw, []byte(p.ID))
-	_, e := tx.Exec("INSERT INTO clients VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, enabled=excluded.enabled,filter=excluded.filter,keys=excluded.keys", p.ID, p.Name, p.IP, p.Enabled, p.Filter, encrypted)
+	if !validPeerKeys(p.Private, p.Public, p.PSK) {
+		return errors.New("invalid client keys")
+	}
+	_, e := tx.Exec(`INSERT INTO clients(id,name,ip,enabled,filter,private_key,public_key,preshared_key)
+		VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+		name=excluded.name, enabled=excluded.enabled, filter=excluded.filter,
+		private_key=excluded.private_key, public_key=excluded.public_key, preshared_key=excluded.preshared_key`,
+		p.ID, p.Name, p.IP, p.Enabled, p.Filter, p.Private, p.Public, p.PSK)
 	if e != nil {
 		return e
 	}

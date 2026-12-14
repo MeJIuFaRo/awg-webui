@@ -1,12 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -16,9 +20,10 @@ import (
 )
 
 const (
-	administrator = "administrator"
-	moderator     = "moderator"
-	primaryID     = "admin"
+	administrator    = "administrator"
+	moderator        = "moderator"
+	primaryID        = "admin"
+	minPasswordRunes = 8
 )
 
 // Only identities, never stored credentials, cross the HTTP boundary.
@@ -44,6 +49,10 @@ func (c credential) matches(password string) bool {
 	return subtle.ConstantTimeCompare(c.Hash, passwordHash(password, c.Salt)) == 1
 }
 
+func (c credential) validVerifier() bool {
+	return len(c.Salt) == 16 && len(c.Hash) == 32
+}
+
 func newCredential(name, password string) credential {
 	salt := randomBytes(16)
 	return credential{Username: name, Salt: salt, Hash: passwordHash(password, salt)}
@@ -57,6 +66,9 @@ type accountBook struct {
 	// Remember the last applied WEB_PASSWORD verifier so a restart with an
 	// unchanged environment cannot undo a password change made in the UI.
 	Configured *credential `json:",omitempty"`
+	// An archived primary name survives an unchanged local WEB_USERNAME.
+	ConfiguredUsername string `json:",omitempty"`
+	BootstrapRetired   bool   `json:",omitempty"`
 }
 
 func (b *accountBook) primary() account {
@@ -100,7 +112,7 @@ var loginName = regexp.MustCompile(`^[\p{L}\p{Nd}_.-]{1,64}$`)
 
 func validPassword(s string) bool {
 	n := utf8.RuneCountInString(s)
-	return n >= 14 && n <= 256 && strings.TrimSpace(s) != "" && !strings.ContainsAny(s, "\x00\r\n")
+	return n >= minPasswordRunes && n <= 256 && strings.TrimSpace(s) != "" && !strings.ContainsAny(s, "\x00\r\n")
 }
 
 func readAuthFile(dir, name string) ([]byte, error) {
@@ -127,13 +139,12 @@ func loadAccounts(dir string) (*accountBook, error) {
 	if err = json.Unmarshal(raw, &b); err != nil {
 		return nil, err
 	}
-	valid := func(c credential) bool { return len(c.Salt) == 16 && len(c.Hash) == 32 }
-	if !valid(b.credential) || !validName(b.Username) || (b.Configured != nil && !valid(*b.Configured)) {
+	if !b.credential.validVerifier() || !validName(b.Username) || (b.Configured != nil && !b.Configured.validVerifier()) {
 		return nil, errors.New("invalid primary credential")
 	}
 	ids := map[string]bool{primaryID: true}
 	for _, a := range b.Accounts {
-		if a.ID == "" || ids[a.ID] || !valid(a.credential) || !loginName.MatchString(a.Username) || (a.Role != administrator && a.Role != moderator) {
+		if a.ID == "" || ids[a.ID] || !a.credential.validVerifier() || !loginName.MatchString(a.Username) || (a.Role != administrator && a.Role != moderator) {
 			return nil, errors.New("invalid account")
 		}
 		ids[a.ID] = true
@@ -181,7 +192,7 @@ func (b *accountBook) save(dir string) error {
 	return writeAuthFile(dir, "admin.json", raw, true)
 }
 
-func initializeAccounts(dir, user, pw string) error {
+func initializeAccounts(dir, secretDir, user, pw string) error {
 	if !validName(user) {
 		return errors.New("invalid WEB_USERNAME")
 	}
@@ -195,7 +206,7 @@ func initializeAccounts(dir, user, pw string) error {
 		b = &accountBook{}
 		if pw == "" {
 			initial := token()
-			if err = writeAuthFile(dir, "bootstrap", []byte(initial), false); err != nil {
+			if err = saveBootstrap(dir, secretDir, []byte(initial)); err != nil {
 				return err
 			}
 			b.credential = newCredential(user, initial)
@@ -203,29 +214,41 @@ func initializeAccounts(dir, user, pw string) error {
 	} else if err != nil {
 		return fmt.Errorf("read accounts: %w", err)
 	}
-	for _, a := range b.Accounts {
-		if strings.EqualFold(user, a.Username) {
-			return errors.New("WEB_USERNAME conflicts with an existing account")
+	if b.ConfiguredUsername != user {
+		for _, a := range b.Accounts {
+			if strings.EqualFold(user, a.Username) {
+				return errors.New("WEB_USERNAME conflicts with an existing account")
+			}
 		}
+		b.Username = user
+		b.ConfiguredUsername = user
 	}
-	b.Username = user
 	if pw == "" {
 		b.Configured = nil
-	} else {
-		if len(pw) < 14 {
-			return errors.New("WEB_PASSWORD must be at least 14 bytes")
-		}
-		if b.Configured == nil || !b.Configured.matches(pw) {
-			if len(b.Hash) == 0 || !b.matches(pw) {
-				b.credential = newCredential(user, pw)
+	} else if b.Configured == nil || !b.Configured.matches(pw) {
+		// The previous rule counted bytes. Preserve a matching legacy verifier
+		// and remember it so subsequent restarts keep changes made in the UI.
+		if len(b.Hash) == 0 || !b.matches(pw) {
+			if utf8.RuneCountInString(pw) < minPasswordRunes {
+				return fmt.Errorf("WEB_PASSWORD must contain at least %d characters", minPasswordRunes)
 			}
-			applied := b.credential
-			b.Configured = &applied
+			b.credential = newCredential(b.Username, pw)
+		}
+		applied := b.credential
+		b.Configured = &applied
+	}
+	if pw == "" && !b.BootstrapRetired {
+		if err := migrateBootstrap(dir, secretDir, b); err != nil {
+			return err
 		}
 	}
 	// Keep the initial login usable until the replacement is on disk.
 	if err := b.save(dir); err != nil {
 		return err
+	}
+	if b.BootstrapRetired {
+		cleanRetiredBootstrap(dir)
+		return nil
 	}
 	if pw != "" {
 		return removeBootstrap(dir)
@@ -241,12 +264,99 @@ func removeBootstrap(dir string) error {
 	return err
 }
 
-func bootstrapPassword(dir string) (string, error) {
+func cleanRetiredBootstrap(dir string) {
+	if err := removeBootstrap(dir); err != nil {
+		// The committed account book has already disabled bootstrap access.
+		log.Printf("remove retired bootstrap: %v", err)
+	}
+}
+
+const (
+	bootstrapKeyName = "auth-bootstrap.key"
+	bootstrapFormat  = "awg-webui:bootstrap:v1\x00"
+)
+
+func bootstrapCipher(secretDir string, create bool) (cipher.AEAD, error) {
+	key, err := readAuthFile(secretDir, bootstrapKeyName)
+	if create && errors.Is(err, os.ErrNotExist) {
+		key = randomBytes(32)
+		err = writeAuthFile(secretDir, bootstrapKeyName, key, false)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(key) != 32 {
+		return nil, errors.New("invalid bootstrap key")
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, err
+	}
+	return cipher.NewGCMWithRandomNonce(block)
+}
+
+func saveBootstrap(dir, secretDir string, password []byte) error {
+	gcm, err := bootstrapCipher(secretDir, true)
+	if err != nil {
+		return err
+	}
+	format := []byte(bootstrapFormat)
+	sealed := gcm.Seal(append([]byte(nil), format...), nil, password, format)
+	return writeAuthFile(dir, "bootstrap", sealed, false)
+}
+
+func migrateBootstrap(dir, secretDir string, b *accountBook) error {
 	raw, err := readAuthFile(dir, "bootstrap")
-	if err == nil {
-		if b, err := loadAccounts(dir); err == nil && b.matches(string(raw)) {
-			return string(raw), nil
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if bytes.HasPrefix(raw, []byte(bootstrapFormat)) {
+		return nil
+	}
+	if !b.matches(string(raw)) {
+		return removeBootstrap(dir)
+	}
+	return saveBootstrap(dir, secretDir, raw)
+}
+
+func bootstrapPassword(dir, secretDir string) (string, error) {
+	unavailable := errors.New("bootstrap password unavailable. Set a new WEB_PASSWORD in .env to recover access")
+	lock, err := lockAccounts(dir)
+	if err != nil {
+		return "", unavailable
+	}
+	defer lock.Close()
+	b, err := loadAccounts(dir)
+	if err != nil || b.BootstrapRetired {
+		return "", unavailable
+	}
+	raw, err := readAuthFile(dir, "bootstrap")
+	if err != nil {
+		return "", unavailable
+	}
+	format := []byte(bootstrapFormat)
+	password := raw
+	encrypted := bytes.HasPrefix(raw, format)
+	if encrypted {
+		gcm, err := bootstrapCipher(secretDir, false)
+		if err != nil {
+			return "", unavailable
+		}
+		password, err = gcm.Open(nil, nil, raw[len(format):], format)
+		if err != nil {
+			return "", unavailable
 		}
 	}
-	return "", errors.New("bootstrap password unavailable. Set a new WEB_PASSWORD in .env to recover access")
+	if !b.matches(string(password)) {
+		return "", unavailable
+	}
+	if !encrypted {
+		if err := saveBootstrap(dir, secretDir, password); err != nil {
+			return "", err
+		}
+	}
+	return string(password), nil
 }
