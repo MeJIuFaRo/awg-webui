@@ -21,6 +21,8 @@ type peer struct {
 	Filter               bool   `json:"filter"`
 	Warp                 bool   `json:"warp"`
 	Handshake            int64  `json:"handshake"`
+	EndpointIP           string `json:"endpointIp,omitempty"`
+	EndpointPublic       bool   `json:"endpointPublic,omitempty"`
 	RX                   uint64 `json:"rx"`
 	TX                   uint64 `json:"tx"`
 	Public, Private, PSK string `json:"-"`
