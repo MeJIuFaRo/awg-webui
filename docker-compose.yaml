@@ -43,7 +43,7 @@ x-awg-config: &awg-config
 
 services:
   init:
-    image: mejiufaro/awg-webui:v0.1.0@sha256:b8b2239fda0273b11ade44d0062f2b35989464dd816e88a0ab63f22bb7c6e335
+    image: mejiufaro/awg-webui:v0.1.1@sha256:24e01e0531807415beb09251185e7ee53b49ce157669594bf68cf22c088e8441
     user: "0:0"
     command: ["init"]
     environment:
@@ -132,7 +132,7 @@ services:
 
   web:
     <<: *runtime
-    image: mejiufaro/awg-webui:v0.1.0@sha256:b8b2239fda0273b11ade44d0062f2b35989464dd816e88a0ab63f22bb7c6e335
+    image: mejiufaro/awg-webui:v0.1.1@sha256:24e01e0531807415beb09251185e7ee53b49ce157669594bf68cf22c088e8441
     depends_on:
       init: {condition: service_completed_successfully}
       dns: {condition: service_started}
