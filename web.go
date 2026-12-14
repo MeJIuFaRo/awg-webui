@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
@@ -17,6 +18,7 @@ import (
 )
 
 var agentRoutes = []string{
+	"GET /api/v1/warp", "PUT /api/v1/warp",
 	"GET /api/v1/status", "POST /api/v1/restart", "POST /api/v1/clients", "PATCH /api/v1/clients/{id}", "DELETE /api/v1/clients/{id}", "POST /api/v1/clients/{id}/rotate", "POST /api/v1/clients/{id}/profile",
 }
 var dnsRoutes = []string{
@@ -51,6 +53,7 @@ type webServer struct {
 	loginGate   chan struct{}
 	certUntil   int64
 	certCheck   time.Time
+	traffic     trafficHistory
 }
 
 const cookieName = "__Host-awg"
@@ -185,6 +188,7 @@ func (s *webServer) proxy(client *http.Client) http.HandlerFunc {
 }
 func (s *webServer) handler() http.Handler {
 	mux := http.NewServeMux()
+	registerSpeed(mux)
 	mux.HandleFunc("POST /api/v1/login", s.login)
 	mux.HandleFunc("POST /api/v1/logout", func(w http.ResponseWriter, r *http.Request) {
 		if c, e := r.Cookie(cookieName); e == nil {
@@ -196,6 +200,7 @@ func (s *webServer) handler() http.Handler {
 		respond(w, 200, object{"ok": true})
 	})
 	agentClient := unixClient(sockAgent)
+	mux.HandleFunc("GET /api/v1/traffic", s.traffic.handle)
 	for _, p := range agentRoutes {
 		mux.HandleFunc(p, s.proxy(agentClient))
 	}
@@ -237,6 +242,10 @@ func (s *webServer) handler() http.Handler {
 }
 func webMain() error {
 	s := webServer{sessions: map[string]time.Time{}, rates: map[string]rate{}, loginGate: make(chan struct{}, 1)}
+	s.traffic.path = "/traffic/history.db"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go s.traffic.collect(ctx, unixClient(sockAgent))
 	server := &http.Server{Addr: ":8080", Handler: s.handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 45 * time.Second, WriteTimeout: 130 * time.Second, IdleTimeout: 65 * time.Second, MaxHeaderBytes: 32768}
 	return server.ListenAndServe()
 }

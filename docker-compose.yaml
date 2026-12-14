@@ -137,10 +137,14 @@ services:
       init: {condition: service_completed_successfully}
       dns: {condition: service_started}
     networks: [admin]
+    environment:
+      GOMEMLIMIT: 72MiB
+      GOGC: "60"
     read_only: true
     cap_drop: [ALL]
     volumes:
       - auth:/auth:ro
+      - traffic:/traffic
       - agentrun:/run/agent:ro
       - dnsrun:/run/dns:ro
     healthcheck:
@@ -180,6 +184,7 @@ networks:
           gateway: 172.29.172.1
 
 volumes:
+  traffic:
   state:
   identity:
   auth:

@@ -1,0 +1,41 @@
+awg-speed{display:block;min-width:0;container-type:inline-size}
+awg-speed .awg-speed-card{height:100%;min-width:0;--speed-ink:var(--ink,#252736);--speed-muted:var(--muted,#858795);--speed-accent:var(--purple,#6d5bd0);--speed-soft:var(--purple-soft,#f0edfc);--speed-line:var(--line,#eae9e6)}
+awg-speed .speed-heading{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+awg-speed .speed-heading h2{margin:0;font-size:15px;letter-spacing:-.3px}
+awg-speed .speed-heading p{margin:6px 0 0;color:var(--speed-muted);font-size:11px;line-height:1.5}
+awg-speed .speed-eyebrow{margin-bottom:8px;color:var(--speed-accent);font-size:9px;font-weight:800;letter-spacing:1px}
+awg-speed .speed-heading-icon{display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:10px;background:var(--speed-soft);color:var(--speed-accent);font-size:18px;font-weight:750}
+awg-speed .speed-main{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(125px,.8fr);align-items:center;gap:14px;margin-top:12px}
+awg-speed .speed-visual{min-width:0;display:flex;flex-direction:column;align-items:center;text-align:center}
+awg-speed .speed-gauge{width:min(235px,100%);line-height:0}
+awg-speed .speed-gauge svg{display:block;width:100%;height:auto;overflow:visible}
+awg-speed .speed-dial-shadow{fill:none;stroke:var(--speed-soft);stroke-width:15;stroke-linecap:round}
+awg-speed .speed-dial-track{fill:none;stroke:var(--speed-line);stroke-width:8;stroke-linecap:round}
+awg-speed .speed-dial-progress{fill:none;stroke:var(--speed-accent);stroke-width:8;stroke-linecap:round}
+awg-speed .speed-dial-ticks line{stroke:var(--speed-ink);stroke-linecap:round}
+awg-speed .speed-dial-ticks .major{stroke-width:2.4}awg-speed .speed-dial-ticks .minor{stroke-width:1.25;opacity:.65}
+awg-speed .speed-dial-labels{fill:var(--speed-muted);font:700 8px/1 Inter,"Segoe UI",sans-serif;stroke:none}
+awg-speed .speed-dial-needle{fill:var(--speed-accent);stroke:var(--speed-ink);stroke-width:1.2;stroke-linejoin:round}
+awg-speed .speed-dial-hub{fill:var(--speed-ink)}awg-speed .speed-dial-center{fill:#f091bb}
+awg-speed .speed-reading{display:flex;align-items:baseline;justify-content:center;gap:5px;margin-top:-3px;color:var(--speed-accent);font-variant-numeric:tabular-nums}
+awg-speed .speed-reading strong{font-size:30px;line-height:1;font-weight:800;letter-spacing:-1px}
+awg-speed .speed-reading span{font-size:11px;font-weight:750}
+awg-speed .speed-phase{display:block;margin-top:7px;color:var(--speed-muted);font-size:10px;line-height:1.4}
+awg-speed .speed-results{min-width:0;display:grid;gap:8px}
+awg-speed .speed-result{min-width:0;display:flex;align-items:center;gap:9px;padding:10px 9px;border:1px solid var(--speed-line);border-radius:10px;background:var(--surface-alt,#faf9f7)}
+awg-speed .speed-result-icon{display:grid;place-items:center;flex:none;width:27px;height:27px;border-radius:8px;background:var(--speed-soft);color:var(--speed-accent);font-size:15px;font-weight:800}
+awg-speed .speed-result-icon.up{background:#f9eaf2;color:#c86d9b}
+awg-speed .speed-result>div{min-width:0}awg-speed .speed-result small{display:block;color:var(--speed-muted);font-size:10px;line-height:1.2}
+awg-speed .speed-result strong{display:inline-block;margin-top:4px;color:var(--speed-ink);font-size:16px;line-height:1.15;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+awg-speed .speed-result em{display:block;margin-top:2px;color:var(--speed-muted);font-size:9px;font-style:normal;line-height:1.2}
+awg-speed .speed-bottom{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:18px;padding-top:15px;border-top:1px solid var(--speed-line)}
+awg-speed .speed-note{display:flex;align-items:flex-start;gap:7px;min-width:0;color:var(--speed-muted);font-size:10px;line-height:1.45}
+awg-speed .speed-note>span:first-child{color:var(--speed-accent);font-size:14px;line-height:1}
+awg-speed .speed-note b{color:var(--speed-ink)}awg-speed .speed-actions{flex:none}
+awg-speed .speed-start::part(button){padding:12px 15px;border:1px solid var(--speed-line);border-radius:9px;background:var(--surface,#fff);color:var(--speed-ink);box-shadow:none;font:750 11px/1.1 Inter,"Segoe UI",sans-serif;letter-spacing:0;white-space:nowrap}
+awg-speed .speed-cancel{min-height:38px;padding:0 12px;font-size:11px}
+awg-speed .speed-message{min-height:1.4em;margin:10px 0 0;color:var(--speed-muted);font-size:10px;line-height:1.45;overflow-wrap:anywhere}
+awg-speed .speed-message.error{color:var(--red,#cb6469)}
+@container (max-width:390px){awg-speed .speed-main{grid-template-columns:1fr;gap:12px}awg-speed .speed-gauge{width:min(205px,100%)}awg-speed .speed-results{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}awg-speed .speed-result{display:block;padding:9px 7px}awg-speed .speed-result-icon{margin-bottom:7px}awg-speed .speed-result strong{font-size:14px}awg-speed .speed-bottom{align-items:flex-start;flex-direction:column}awg-speed .speed-actions{width:100%}awg-speed .speed-start,awg-speed .speed-cancel{width:100%}awg-speed .speed-start::part(button){width:100%;justify-content:center}}
+@container (max-width:245px){awg-speed .speed-results{grid-template-columns:1fr}awg-speed .speed-result{display:flex}awg-speed .speed-result-icon{margin:0}}
+@media(prefers-reduced-motion:reduce){awg-speed *{animation:none!important;transition:none!important}}

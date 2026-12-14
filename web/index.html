@@ -8,9 +8,12 @@
   <title>AWG · Панель управления</title>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./speed.css">
   <script defer src="./vendor/toggle.js"></script>
   <script defer src="./vendor/button.js"></script>
   <script defer src="./vendor/sortable.js"></script>
+  <script defer src="./speed.js"></script>
+  <script defer src="./traffic.js"></script>
   <script defer src="./app.js"></script>
 </head>
 <body>
@@ -41,6 +44,7 @@
     <symbol id="i-qr" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM19 14h1v3h-1zM14 19h3m2 0h1v1"/></symbol>
   </svg>
 
+  <div class="ui-frame">
   <div id="loading" class="loading-screen"><div class="brand-mark large"><span></span><i></i></div><p>Подключаемся к панели…</p></div>
   <main id="login" class="login-screen" hidden></main>
   <div id="app" class="app-shell" hidden>
@@ -59,7 +63,19 @@
       </div>
     </aside>
     <section class="workspace">
-      <header class="topbar"><div class="topbar-title"><span class="breadcrumb">ПАНЕЛЬ УПРАВЛЕНИЯ</span><span class="breadcrumb-slash">/</span><strong id="top-title">Обзор</strong></div><div class="topbar-actions"><span id="top-health" class="health-pill"><span class="status-dot"></span> <span>Проверяем</span></span><button class="icon-button theme-toggle" id="theme" aria-label="Переключить тему" title="Переключить тему"><svg><use href="#i-moon"/></svg></button><button class="icon-button mobile-logout" id="mobile-logout" aria-label="Выйти"><svg><use href="#i-exit"/></svg></button></div></header>
+      <header class="topbar">
+        <div class="topbar-title"><span class="breadcrumb">ПАНЕЛЬ УПРАВЛЕНИЯ</span><span class="breadcrumb-slash">/</span><strong id="top-title">Обзор</strong></div>
+        <div class="topbar-actions">
+          <span id="top-health" class="health-pill"><span class="status-dot"></span> <span>Проверяем</span></span>
+          <div class="scale-controls" role="group" aria-label="Масштаб панели">
+            <button type="button" id="scale-down" aria-label="Уменьшить масштаб">−</button>
+            <button type="button" id="scale-reset" title="Сбросить масштаб до 100%">120%</button>
+            <button type="button" id="scale-up" aria-label="Увеличить масштаб">+</button>
+          </div>
+          <button class="icon-button theme-toggle" id="theme" aria-label="Переключить тему" title="Переключить тему"><svg><use href="#i-moon"/></svg></button>
+          <button class="icon-button mobile-logout" id="mobile-logout" aria-label="Выйти"><svg><use href="#i-exit"/></svg></button>
+        </div>
+      </header>
       <div id="offline" class="offline-banner" hidden>Не удалось обновить состояние. Показываем последние полученные данные.</div>
       <main id="view" class="view" tabindex="-1"></main>
       <footer class="workspace-footer"><span>AWG <b>·</b> PRIVATE NETWORK</span><span>СОЗДАНО ДЛЯ СПОКОЙСТВИЯ <b>✳</b></span></footer>
@@ -68,5 +84,6 @@
   </div>
   <dialog id="modal" class="modal"></dialog>
   <div id="toasts" class="toasts" aria-live="polite"></div>
+  </div>
 </body>
 </html>

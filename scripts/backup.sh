@@ -14,10 +14,18 @@ for v in identity state auth dnsdata certificates proxy; do
   docker volume inspect "awg-webui_$v" >/dev/null
   set -- "$@" --mount "type=volume,source=awg-webui_$v,destination=/snapshot/$v,readonly"
 done
+extras=""
+for v in traffic wgcf-state masque-state masque-account; do
+  if docker volume inspect "awg-webui_$v" >/dev/null 2>&1; then
+    set -- "$@" --mount "type=volume,source=awg-webui_$v,destination=/snapshot/$v,readonly"
+    extras="$extras $v"
+  fi
+done
 set -- "$@" --mount "type=bind,source=$PWD/.env,destination=/snapshot/.env,readonly"
-trap 'docker compose start unbound awg dns web edge >&2' EXIT
-docker compose stop edge web dns awg unbound >&2
-docker run --rm "$@" --entrypoint tar "$image" -C /snapshot -czf - .env identity state auth dnsdata certificates proxy >&3
+gateways=$(docker compose config --services | grep -Ex 'wgcf|masque' || true)
+trap 'docker compose start unbound $gateways awg dns web edge >&2' EXIT
+docker compose stop edge web dns awg $gateways unbound >&2
+docker run --rm "$@" --entrypoint tar "$image" -C /snapshot -czf - .env identity state auth dnsdata certificates proxy $extras >&3
 exec 3>&-
 tar tzf "$archive" >/dev/null
 echo "Backup verified: $archive"

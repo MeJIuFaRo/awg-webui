@@ -19,6 +19,7 @@ type peer struct {
 	IP                   string `json:"ip"`
 	Enabled              bool   `json:"enabled"`
 	Filter               bool   `json:"filter"`
+	Warp                 bool   `json:"warp"`
 	Handshake            int64  `json:"handshake"`
 	RX                   uint64 `json:"rx"`
 	TX                   uint64 `json:"tx"`
@@ -53,11 +54,20 @@ func openStore(path, master string) (*store, error) {
 		db.Close()
 		return nil, e
 	}
+	// A separate table keeps the previous client schema readable on rollback.
+	// Existing peers have no exclusion, so new and old clients default to WARP.
+	if _, e = db.Exec(`CREATE TABLE IF NOT EXISTS warp_exempt (id TEXT PRIMARY KEY);
+		CREATE TABLE IF NOT EXISTS warp_settings (id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL, consent INTEGER NOT NULL);
+		INSERT OR IGNORE INTO warp_settings VALUES(1,0,0);
+		CREATE TRIGGER IF NOT EXISTS cleanup_warp AFTER DELETE ON clients BEGIN DELETE FROM warp_exempt WHERE id=OLD.id; END;`); e != nil {
+		db.Close()
+		return nil, e
+	}
 	return &store{db, box}, nil
 }
 
 func (s *store) all() ([]peer, error) {
-	rows, e := s.db.Query("SELECT id,name,ip,enabled,filter,keys FROM clients ORDER BY rowid")
+	rows, e := s.db.Query("SELECT id,name,ip,enabled,filter,keys,id NOT IN (SELECT id FROM warp_exempt) FROM clients ORDER BY rowid")
 	if e != nil {
 		return nil, e
 	}
@@ -66,7 +76,7 @@ func (s *store) all() ([]peer, error) {
 	for rows.Next() {
 		var p peer
 		var encrypted []byte
-		if e = rows.Scan(&p.ID, &p.Name, &p.IP, &p.Enabled, &p.Filter, &encrypted); e != nil {
+		if e = rows.Scan(&p.ID, &p.Name, &p.IP, &p.Enabled, &p.Filter, &encrypted, &p.Warp); e != nil {
 			return nil, e
 		}
 		raw, e := s.box.Open(nil, nil, encrypted, []byte(p.ID))
@@ -87,6 +97,14 @@ func (s *store) save(tx *sql.Tx, p peer) error {
 	raw, _ := json.Marshal([3]string{p.Private, p.Public, p.PSK})
 	encrypted := s.box.Seal(nil, nil, raw, []byte(p.ID))
 	_, e := tx.Exec("INSERT INTO clients VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, enabled=excluded.enabled,filter=excluded.filter,keys=excluded.keys", p.ID, p.Name, p.IP, p.Enabled, p.Filter, encrypted)
+	if e != nil {
+		return e
+	}
+	if p.Warp {
+		_, e = tx.Exec("DELETE FROM warp_exempt WHERE id=?", p.ID)
+	} else {
+		_, e = tx.Exec("INSERT OR IGNORE INTO warp_exempt VALUES(?)", p.ID)
+	}
 	return e
 }
 func (p *peer) rotate() {

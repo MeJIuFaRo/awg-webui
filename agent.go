@@ -20,6 +20,7 @@ import (
 )
 
 type agent struct {
+	warp    warpManager
 	mu      sync.Mutex
 	restart chan struct{}
 	c       config
@@ -196,13 +197,21 @@ func (a *agent) mutate(old, next []peer, p peer, remove bool) error {
 		if e = exempt(next); e != nil {
 			return e
 		}
+		e = a.warp.apply(next)
 	}
-	e = syncPeers(a.c, a.keys["private"], next)
+	if e == nil {
+		e = syncPeers(a.c, a.keys["private"], next)
+	}
 	if e == nil {
 		e = tx.Commit()
 	}
 	if e != nil {
 		if !remove && p.Enabled {
+			if err := a.warp.apply(old); err != nil {
+				a.warp.Error = "Повторяем применение политики WARP"
+				a.warp.initialized = false
+				log.Print("WARP policy rollback pending")
+			}
 			if x := exempt(old); x != nil {
 				log.Print("DNS rollback pending")
 				go stopForRecovery()
@@ -213,8 +222,13 @@ func (a *agent) mutate(old, next []peer, p peer, remove bool) error {
 			go stopForRecovery()
 		}
 	} else if remove || !p.Enabled {
-		// Revocation must succeed even if DNS is temporarily offline. No
-		// address is reused until exemptions have been reconciled above.
+		// Revoke before best-effort cleanup. New grants reconcile the whole
+		// policy before an IP can be allocated again.
+		if err := a.warp.apply(next); err != nil {
+			a.warp.Error = "Повторяем очистку политики WARP"
+			a.warp.initialized = false
+			log.Print("WARP sync deferred after revocation")
+		}
 		if err := exempt(next); err != nil {
 			log.Print("DNS sync deferred after revocation")
 		}
@@ -232,6 +246,10 @@ func (a *agent) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.URL.Path == "/api/v1/status" {
 		a.stats(w, list)
+		return
+	}
+	if r.URL.Path == "/api/v1/warp" {
+		a.warpRequest(w, r, list)
 		return
 	}
 	if r.URL.Path == "/api/v1/restart" {
@@ -272,8 +290,8 @@ func (a *agent) handle(w http.ResponseWriter, r *http.Request) {
 			p.rotate()
 		} else {
 			var v struct {
-				Name            *string
-				Enabled, Filter *bool
+				Name                  *string
+				Enabled, Filter, Warp *bool
 			}
 			if !decode(w, r, &v) {
 				return
@@ -284,7 +302,7 @@ func (a *agent) handle(w http.ResponseWriter, r *http.Request) {
 					failure(w, 409, e.Error())
 					return
 				}
-				p = peer{ID: token(), IP: ip, Enabled: true, Filter: true}
+				p = peer{ID: token(), IP: ip, Enabled: true, Filter: true, Warp: true}
 				p.rotate()
 			}
 			if v.Name != nil {
@@ -305,6 +323,9 @@ func (a *agent) handle(w http.ResponseWriter, r *http.Request) {
 			}
 			if v.Filter != nil {
 				p.Filter = *v.Filter
+			}
+			if v.Warp != nil {
+				p.Warp = *v.Warp
 			}
 		}
 		next := append([]peer{}, list...)
@@ -398,6 +419,17 @@ func (a *agent) serveDevice() error {
 	if e = network(c); e != nil {
 		return e
 	}
+	a.warp = warpManager{warpStatus: warpStatus{Active: "direct"}}
+	if e = a.s.db.QueryRow("SELECT enabled,consent FROM warp_settings WHERE id=1").Scan(&a.warp.Enabled, &a.warp.Consent); e != nil {
+		return e
+	}
+	if e = a.refreshWarp(peers); e != nil {
+		log.Print("WARP policy initialization failed, retrying")
+	}
+	monitorCtx, cancelMonitor := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go a.monitorWarp(monitorCtx, stopped)
+	defer func() { cancelMonitor(); <-stopped }()
 	if e = syncPeers(c, k["private"], peers); e != nil {
 		return e
 	}

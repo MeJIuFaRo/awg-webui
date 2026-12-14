@@ -5,12 +5,17 @@ set -eu
 [ -f docker-compose.yaml ] && [ ! -e .env ] || { echo "Use a fresh Compose directory without .env" >&2; exit 1; }
 umask 077
 volumes="identity state auth dnsdata certificates proxy"
+contents=$(tar tzf "$1")
+for v in traffic wgcf-state masque-state masque-account; do
+  if echo "$contents" | grep -Fqx "$v/"; then
+    volumes="$volumes $v"
+  fi
+done
 for v in $volumes; do
   if docker volume inspect "awg-webui_$v" >/dev/null 2>&1; then
     echo "Existing volume awg-webui_$v. Refusing to overwrite." >&2; exit 1
   fi
 done
-contents=$(tar tzf "$1")
 for file in .env identity/defaults.json state/peers.db auth/admin.json dnsdata/config.json; do
   echo "$contents" | grep -Fx "$file" >/dev/null || { echo "Missing $file" >&2; exit 1; }
 done
