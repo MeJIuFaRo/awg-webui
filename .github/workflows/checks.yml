@@ -1,0 +1,26 @@
+name: Check
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            dns/go.sum
+      - run: |
+          for dir in . dns; do
+            (cd "$dir" && go mod verify && go vet ./... && go test -count=1 ./...)
+          done
+          test -z "$(gofmt -l *.go dns/*.go)"
+          for f in scripts/*.sh; do sh -n "$f"; done
+          for f in web/*.js web/vendor/*.js; do node --check "$f"; done
+          docker compose --env-file .env.example config --quiet
+          docker compose -f docker-compose.yaml -f docker-compose.build.yaml --env-file .env.example config --quiet

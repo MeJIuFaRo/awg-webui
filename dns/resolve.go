@@ -1,0 +1,167 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/netip"
+	"strings"
+	"time"
+
+	"github.com/miekg/dns"
+)
+
+type result struct {
+	Filtered bool     `json:"filtered"`
+	Blocked  bool     `json:"blocked"`
+	List     string   `json:"list"`
+	Rule     string   `json:"rule"`
+	Upstream string   `json:"upstream"`
+	Answers  []string `json:"answers"`
+	Cached   bool     `json:"cached"`
+	MS       int64    `json:"ms"`
+	Rcode    string   `json:"rcode"`
+}
+
+func reply(q *dns.Msg, code int) *dns.Msg {
+	m := new(dns.Msg).SetRcode(q, code)
+	m.RecursionAvailable = true
+	return m
+}
+
+func (s *service) resolve(ctx context.Context, q *dns.Msg, ip netip.Addr, out *result) *dns.Msg {
+	if len(q.Question) != 1 || q.Response || q.Truncated || len(q.Answer) != 0 || len(q.Ns) != 0 ||
+		len(q.Extra) > 1 || (len(q.Extra) == 1 && q.IsEdns0() == nil) {
+		return reply(q, dns.RcodeFormatError)
+	}
+	question := q.Question[0]
+	if q.Opcode != dns.OpcodeQuery || question.Qclass != dns.ClassINET ||
+		question.Qtype == dns.TypeAXFR || question.Qtype == dns.TypeIXFR {
+		return reply(q, dns.RcodeRefused)
+	}
+	select {
+	case s.slots <- struct{}{}:
+		defer func() { <-s.slots }()
+	default:
+		return reply(q, dns.RcodeServerFailure)
+	}
+
+	s.mu.RLock()
+	state := s.active
+	state.router.users.Add(1)
+	s.mu.RUnlock()
+	defer state.router.users.Done()
+
+	host := canonical(question.Name)
+	route := ""
+	targets := []string{state.router.fallback}
+	for _, entry := range state.cfg.Rules {
+		if entry.matches(host) {
+			route, out.Rule, targets = entry.ID, entry.Domain, entry.Upstreams
+			break
+		}
+	}
+	ip = ip.Unmap()
+	out.Filtered = state.cfg.Enabled && !(*s.exempt.Load())[ip]
+	if out.Filtered {
+		out.Blocked, out.List = state.match(host, question.Qtype, ip)
+		if out.Blocked {
+			return reply(q, dns.RcodeNameError)
+		}
+	}
+
+	key, cacheable := makeKey(q, route, out.Filtered)
+	var answer *dns.Msg
+	if cacheable {
+		answer, out.Upstream = state.cache.get(key, q, time.Now())
+		out.Cached = answer != nil
+	}
+	if answer == nil {
+		packet, err := q.Pack()
+		if err != nil {
+			return reply(q, dns.RcodeFormatError)
+		}
+		for _, addr := range targets {
+			out.Upstream = addr
+			answer = exchange(ctx, state.router.servers[addr], packet, q)
+			if answer != nil {
+				break
+			}
+			if ctx.Err() != nil {
+				break
+			}
+		}
+		if answer == nil {
+			// A matched route is authoritative even when every server fails.
+			return reply(q, dns.RcodeServerFailure)
+		}
+	}
+	if out.Filtered && out.List == "" {
+		for _, rr := range answer.Answer {
+			if alias, ok := rr.(*dns.CNAME); ok {
+				block, list := state.match(canonical(alias.Target), question.Qtype, ip)
+				if block {
+					out.Blocked, out.List = true, list
+					return reply(q, dns.RcodeNameError)
+				}
+			}
+		}
+	}
+	if cacheable && !out.Cached {
+		state.cache.put(key, answer, out.Upstream, time.Now())
+	}
+	return answer
+}
+
+func (s *service) ServeDNS(w dns.ResponseWriter, q *dns.Msg) {
+	ip, err := netip.ParseAddrPort(w.RemoteAddr().String())
+	if err != nil {
+		_ = w.WriteMsg(reply(q, dns.RcodeRefused))
+		return
+	}
+	s.queries.Add(1)
+	var out result
+	m := s.resolve(context.Background(), q, ip.Addr(), &out)
+	if out.Blocked {
+		s.blocked.Add(1)
+	}
+	if _, udp := w.RemoteAddr().(*net.UDPAddr); udp {
+		size := dns.MinMsgSize
+		if opt := q.IsEdns0(); opt != nil {
+			size = max(size, min(int(opt.UDPSize()), 1232))
+		}
+		m.Truncate(size)
+	}
+	_ = w.WriteMsg(m)
+}
+
+type checkRequest struct {
+	IP     string `json:"ip"`
+	Domain string `json:"domain"`
+	Type   string `json:"type"`
+}
+
+func (s *service) check(ctx context.Context, req checkRequest) (result, error) {
+	out := result{Answers: []string{}}
+	ip, err := netip.ParseAddr(req.IP)
+	if err != nil || ip.Zone() != "" {
+		return out, errors.New("укажите корректный IP клиента")
+	}
+	host := canonical(req.Domain)
+	if !validName(host) {
+		return out, errors.New("некорректное доменное имя")
+	}
+	kind, ok := dns.StringToType[strings.ToUpper(req.Type)]
+	if !ok || kind == dns.TypeAXFR || kind == dns.TypeIXFR || kind == dns.TypeNone {
+		return out, errors.New("неизвестный тип DNS-записи")
+	}
+	started := time.Now()
+	q := new(dns.Msg).SetQuestion(dns.Fqdn(host), kind)
+	m := s.resolve(ctx, q, ip, &out)
+	out.MS = time.Since(started).Milliseconds()
+	out.Rcode = dns.RcodeToString[m.Rcode]
+	for _, rr := range m.Answer {
+		out.Answers = append(out.Answers, rr.String())
+	}
+	return out, nil
+}

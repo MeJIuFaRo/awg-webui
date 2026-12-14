@@ -1,0 +1,37 @@
+FROM golang:1.26-alpine@sha256:d8fb4fff81351d1107e8cf6e1e542e556dcb78bb55e70631c65813e4a4e685dd AS compiler
+ENV GOMAXPROCS=1 GOMEMLIMIT=430MiB
+WORKDIR /src
+FROM compiler AS app-build
+RUN apk add --no-cache build-base
+COPY go.mod go.sum ./
+RUN go mod download && go mod verify
+COPY *.go ./
+RUN --mount=type=cache,target=/root/.cache/go-build go build -mod=readonly -trimpath -ldflags="-s -w -linkmode external -extldflags -static" -o /app .
+
+FROM compiler AS dns-build
+COPY dns/go.mod dns/go.sum ./
+RUN go mod download && go mod verify
+COPY dns/*.go ./
+RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /dnsd .
+
+FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS dns
+COPY licenses/ /usr/share/doc/awg-webui/licenses/
+COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/awg-webui/
+COPY --from=dns-build /dnsd /dnsd
+USER 10001:10001
+ENTRYPOINT ["/dnsd"]
+
+FROM amneziavpn/amneziawg-go:3.1.20261116@sha256:e6ac67745f024e3e41a4897b8e72f090cd15c375e42c7e3e6f9c981e057edafd AS agent
+COPY licenses/ /usr/share/doc/awg-webui/licenses/
+COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/awg-webui/
+COPY --from=app-build /app /app
+ENTRYPOINT ["/app","agent"]
+
+FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS web
+COPY licenses/ /usr/share/doc/awg-webui/licenses/
+COPY LICENSE THIRD_PARTY_NOTICES.md /usr/share/doc/awg-webui/
+COPY --from=app-build /app /app
+COPY web /web
+USER 10001:10001
+ENTRYPOINT ["/app"]
+CMD ["web"]

@@ -1,0 +1,12 @@
+**
+!go.*
+!*.go
+!web/
+!web/**
+!dns/
+!dns/*.go
+!dns/go.*
+!LICENSE
+!THIRD_PARTY_NOTICES.md
+!licenses/
+!licenses/**

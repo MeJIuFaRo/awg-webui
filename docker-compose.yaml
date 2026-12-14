@@ -1,0 +1,191 @@
+name: awg-webui
+x-runtime: &runtime
+  restart: unless-stopped
+  security_opt: [no-new-privileges:true]
+  logging:
+    driver: local
+    options: {max-size: "10m", max-file: "3"}
+
+x-awg-config: &awg-config
+  AWG_PORT: "${AWG_PORT:-55424}"
+  AWG_SUBNET: "${AWG_SUBNET:-10.8.1.0/24}"
+  AWG_MTU: "${AWG_MTU:-1280}"
+  AWG_DNS: "${AWG_DNS:-172.29.172.254}"
+  AWG_ALLOWED_IPS: "${AWG_ALLOWED_IPS:-0.0.0.0/0,::/0}"
+  AWG_PERSISTENT_KEEPALIVE: "${AWG_PERSISTENT_KEEPALIVE:-25-35}"
+  AWG_CASCADE_ENDPOINT: "${AWG_CASCADE_ENDPOINT:-}"
+  AWG_CASCADE_PORT: "${AWG_CASCADE_PORT:-}"
+  AWG_JC: "${AWG_JC:-}"
+  AWG_JMIN: "${AWG_JMIN:-10}"
+  AWG_JMAX: "${AWG_JMAX:-50}"
+  AWG_S1: "${AWG_S1:-12}"
+  AWG_S2: "${AWG_S2:-12}"
+  AWG_S3: "${AWG_S3:-12}"
+  AWG_S4: "${AWG_S4:-12}"
+  AWG_H1: "${AWG_H1:-1}"
+  AWG_H2: "${AWG_H2:-2}"
+  AWG_H3: "${AWG_H3:-3}"
+  AWG_H4: "${AWG_H4:-4}"
+  AWG_I1: "${AWG_I1:-}"
+  AWG_I2: "${AWG_I2:-}"
+  AWG_I3: "${AWG_I3:-}"
+  AWG_I4: "${AWG_I4:-}"
+  AWG_I5: "${AWG_I5:-}"
+  AWG_HEADER_PROTECTION: "${AWG_HEADER_PROTECTION:-on}"
+  AWG_CONTENT_PADDING_ADDITION: "${AWG_CONTENT_PADDING_ADDITION:-}"
+  AWG_REKEY_AFTER_TIME: "${AWG_REKEY_AFTER_TIME:-100-120}"
+  AWG_REKEY_TIMEOUT: "${AWG_REKEY_TIMEOUT:-3-7}"
+  AWG_REJECT_AFTER_TIME: "${AWG_REJECT_AFTER_TIME:-150-180}"
+  AWG_KEEPALIVE_TIMEOUT: "${AWG_KEEPALIVE_TIMEOUT:-5-15}"
+  AWG_MAX_HANDSHAKE_ATTEMPTS: "${AWG_MAX_HANDSHAKE_ATTEMPTS:-15-20}"
+  AWG_RANDOM_TRAILERS: "${AWG_RANDOM_TRAILERS:-on}"
+  AWG_DISABLE_COOKIES: "${AWG_DISABLE_COOKIES:-on}"
+
+services:
+  init:
+    image: mejiufaro/awg-webui:v0.1.0@sha256:b8b2239fda0273b11ade44d0062f2b35989464dd816e88a0ab63f22bb7c6e335
+    user: "0:0"
+    command: ["init"]
+    environment:
+      <<: *awg-config
+      SERVER_HOST: "${SERVER_HOST:-}"
+      WEB_USERNAME: "${WEB_USERNAME:-admin}"
+      WEB_PASSWORD: "${WEB_PASSWORD:-}"
+      ACME_EMAIL: "${ACME_EMAIL:-}"
+      ACME_STAGING: "${ACME_STAGING:-false}"
+    networks: [admin]
+    volumes:
+      - identity:/secret
+      - state:/state
+      - auth:/auth
+      - proxy:/proxy
+      - dnsdata:/dnsdata
+      - dnsrun:/run/dns
+      - agentrun:/run/agent
+
+  unbound:
+    <<: *runtime
+    image: mvance/unbound:1.22.0@sha256:76906da36d1806f3387338f15dcf8b357c51ce6897fb6450d6ce010460927e90
+    container_name: amnezia-dns
+    networks:
+      vpn:
+        ipv4_address: "${AWG_DNS:-172.29.172.254}"
+
+  awg:
+    <<: *runtime
+    labels:
+      org.awg-webui.endpoint: "${SERVER_HOST:-auto}"
+    image: mejiufaro/awg-webui:awg-v0.1.0@sha256:94f52bfb042290cd06dfacfa604f9c4348158f5bbe2bed464da2d472299edf1d
+    container_name: amnezia-awg2
+    depends_on:
+      init: {condition: service_completed_successfully}
+      unbound: {condition: service_started}
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW, CHOWN, DAC_OVERRIDE]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+      net.ipv4.conf.all.src_valid_mark: "1"
+    environment: *awg-config
+    ports:
+      - "${AWG_PORT:-55424}:${AWG_PORT:-55424}/udp"
+    networks: [vpn]
+    read_only: true
+    tmpfs: [/tmp, /run]
+    volumes:
+      - identity:/secret:ro
+      - state:/state
+      - proxy:/proxy:ro
+      - dnsrun:/run/dns:ro
+      - agentrun:/run/agent
+    healthcheck:
+      test: ["CMD", "/app", "check-agent"]
+      start_period: 30s
+      interval: 10s
+      timeout: 5s
+      retries: 4
+
+  dns:
+    <<: *runtime
+    image: mejiufaro/awg-webui:dns-v0.1.0@sha256:ca062f5d1245b65a57bbe559f960d59bae23a4d4ae137adac1b3ebaee2f4fa01
+    network_mode: service:awg
+    depends_on:
+      awg: {condition: service_started, restart: true}
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    environment:
+      TZ: "${TZ:-Europe/Moscow}"
+      AWG_DNS: "${AWG_DNS:-172.29.172.254}"
+      DNS_FILTER_ENABLED: "${DNS_FILTER_ENABLED:-false}"
+      DNS_AUTO_UPDATE: "${DNS_AUTO_UPDATE:-true}"
+      DNS_UPDATE_TIME: "${DNS_UPDATE_TIME:-04:30}"
+      GOMEMLIMIT: 200MiB
+      GOMAXPROCS: "1"
+    volumes:
+      - dnsdata:/dnsdata
+      - dnsrun:/run/dns
+    healthcheck:
+      test: ["CMD", "/dnsd", "check"]
+      interval: 10s
+      timeout: 5s
+
+  web:
+    <<: *runtime
+    image: mejiufaro/awg-webui:v0.1.0@sha256:b8b2239fda0273b11ade44d0062f2b35989464dd816e88a0ab63f22bb7c6e335
+    depends_on:
+      init: {condition: service_completed_successfully}
+      dns: {condition: service_started}
+    networks: [admin]
+    read_only: true
+    cap_drop: [ALL]
+    volumes:
+      - auth:/auth:ro
+      - agentrun:/run/agent:ro
+      - dnsrun:/run/dns:ro
+    healthcheck:
+      test: ["CMD", "/app", "check-web"]
+      interval: 10s
+      timeout: 5s
+
+  edge:
+    <<: *runtime
+    labels:
+      org.awg-webui.endpoint: "${SERVER_HOST:-auto}"
+      org.awg-webui.staging: "${ACME_STAGING:-false}"
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    depends_on:
+      init: {condition: service_completed_successfully}
+      web: {condition: service_started}
+    command: ["caddy", "run", "--adapter", "caddyfile", "--config", "/proxy/Caddyfile"]
+    networks: [admin]
+    ports:
+      - "80:80/tcp"
+      - "443:443/tcp"
+    volumes:
+      - proxy:/proxy:ro
+      - certificates:/data
+      - caddy_config:/config
+
+networks:
+  admin: {}
+  vpn:
+    name: amnezia-dns-net
+    driver: bridge
+    driver_opts:
+      com.docker.network.bridge.name: amn0
+    ipam:
+      config:
+        - subnet: 172.29.172.0/24
+          gateway: 172.29.172.1
+
+volumes:
+  state:
+  identity:
+  auth:
+  dnsdata:
+  dnsrun:
+  agentrun:
+  proxy:
+  certificates:
+  caddy_config:

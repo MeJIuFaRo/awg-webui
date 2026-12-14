@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f6f5f2">
+  <title>AWG · Панель управления</title>
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./vendor/toggle.js"></script>
+  <script defer src="./vendor/button.js"></script>
+  <script defer src="./vendor/sortable.js"></script>
+  <script defer src="./app.js"></script>
+</head>
+<body>
+  <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="10" cy="7" r="4"/><path d="M20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06-1.6 2.77-.08-.02a1.7 1.7 0 0 0-1.8.65l-.04.07h-3.2l-.04-.07a1.7 1.7 0 0 0-1.8-.65l-.08.02-1.6-2.77.06-.06A1.7 1.7 0 0 0 9.96 15l-.04-.07-1.6-2.77.04-.07a1.7 1.7 0 0 0 0-1.87l-.04-.07 1.6-2.77.08.02a1.7 1.7 0 0 0 1.8-.65l.04-.07h3.2l.04.07a1.7 1.7 0 0 0 1.8.65l.08-.02 1.6 2.77-.06.06A1.7 1.7 0 0 0 19.4 12l.04.07 1.6 2.77-.04.07Z" transform="translate(-2 -0.5)"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5m-6 6 6-6 6 6"/></symbol>
+    <symbol id="i-arrow-down" viewBox="0 0 24 24"><path d="M12 5v14m6-6-6 6-6-6"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 7v5h-5M4 17v-5h5"/><path d="M6 9a7 7 0 0 1 12-2l2 5M4 12l2 5a7 7 0 0 0 12-2"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-exit" viewBox="0 0 24 24"><path d="M10 17v3H5V4h5v3M14 8l4 4-4 4M8 12h10"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z"/></symbol>
+    <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3M12 14v3"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="m4 20 4-.8L19 8.3 15.7 5 4.8 16 4 20ZM14 7l3 3"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></symbol>
+    <symbol id="i-qr" viewBox="0 0 24 24"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM19 14h1v3h-1zM14 19h3m2 0h1v1"/></symbol>
+  </svg>
+
+  <div id="loading" class="loading-screen"><div class="brand-mark large"><span></span><i></i></div><p>Подключаемся к панели…</p></div>
+  <main id="login" class="login-screen" hidden></main>
+  <div id="app" class="app-shell" hidden>
+    <aside class="sidebar">
+      <a class="brand" href="#overview" aria-label="AWG, обзор"><span class="brand-mark"><span></span><i></i></span><span class="brand-copy"><strong>AWG<span>.</span></strong><small>CONTROL PLANE</small></span></a>
+      <div class="nav-caption">РАБОЧЕЕ ПРОСТРАНСТВО</div>
+      <nav class="navigation" aria-label="Основное меню">
+        <a href="#overview" data-nav="overview"><svg><use href="#i-grid"/></svg><span>Обзор</span><span class="nav-index">01</span></a>
+        <a href="#clients" data-nav="clients"><svg><use href="#i-users"/></svg><span>Клиенты</span><span class="nav-count" id="nav-count">0</span></a>
+        <a href="#dns" data-nav="dns"><svg><use href="#i-shield"/></svg><span>DNS-фильтр</span></a>
+        <a href="#settings" data-nav="settings"><svg><use href="#i-settings"/></svg><span>Настройки</span></a>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="sidebar-note"><span class="note-icon"><svg><use href="#i-shield"/></svg></span><div><strong>Всё под контролем</strong><small>Ваш приватный доступ</small></div></div>
+        <button class="sidebar-action" id="logout"><svg><use href="#i-exit"/></svg> Выйти из панели</button>
+      </div>
+    </aside>
+    <section class="workspace">
+      <header class="topbar"><div class="topbar-title"><span class="breadcrumb">ПАНЕЛЬ УПРАВЛЕНИЯ</span><span class="breadcrumb-slash">/</span><strong id="top-title">Обзор</strong></div><div class="topbar-actions"><span id="top-health" class="health-pill"><span class="status-dot"></span> <span>Проверяем</span></span><button class="icon-button theme-toggle" id="theme" aria-label="Переключить тему" title="Переключить тему"><svg><use href="#i-moon"/></svg></button><button class="icon-button mobile-logout" id="mobile-logout" aria-label="Выйти"><svg><use href="#i-exit"/></svg></button></div></header>
+      <div id="offline" class="offline-banner" hidden>Не удалось обновить состояние. Показываем последние полученные данные.</div>
+      <main id="view" class="view" tabindex="-1"></main>
+      <footer class="workspace-footer"><span>AWG <b>·</b> PRIVATE NETWORK</span><span>СОЗДАНО ДЛЯ СПОКОЙСТВИЯ <b>✳</b></span></footer>
+    </section>
+    <nav class="mobile-nav" aria-label="Основное меню"><a href="#overview" data-nav="overview"><svg><use href="#i-grid"/></svg><span>Обзор</span></a><a href="#clients" data-nav="clients"><svg><use href="#i-users"/></svg><span>Клиенты</span></a><a href="#dns" data-nav="dns"><svg><use href="#i-shield"/></svg><span>DNS</span></a><a href="#settings" data-nav="settings"><svg><use href="#i-settings"/></svg><span>Настройки</span></a></nav>
+  </div>
+  <dialog id="modal" class="modal"></dialog>
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+</body>
+</html>

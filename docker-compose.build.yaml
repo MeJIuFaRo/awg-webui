@@ -1,0 +1,17 @@
+services:
+  init:
+    image: awg-webui/web:local
+    build: {context: ., target: web}
+    pull_policy: build
+  web:
+    image: awg-webui/web:local
+    build: {context: ., target: web}
+    pull_policy: build
+  awg:
+    image: awg-webui/awg:local
+    build: {context: ., target: agent}
+    pull_policy: build
+  dns:
+    image: awg-webui/dns:local
+    build: {context: ., target: dns}
+    pull_policy: build
