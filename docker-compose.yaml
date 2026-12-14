@@ -43,7 +43,7 @@ x-awg-config: &awg-config
 
 services:
   init:
-    image: mejiufaro/awg-webui:v0.3.6@sha256:794edd675f9df18a83b88cf2b4a093eef63c4593359a7be3746a3427b91c1a6c
+    image: mejiufaro/awg-webui:v0.3.7@sha256:3bc02d0dadce6113cde8d0d406f46dc5c9b7dab7ba2ba868eba03b9565627e78
     user: "0:0"
     command: ["init"]
     environment:
@@ -75,7 +75,7 @@ services:
     <<: *runtime
     labels:
       org.awg-webui.endpoint: "${SERVER_HOST:-auto}"
-    image: mejiufaro/awg-webui:awg-v0.3.6@sha256:ed86f2f33bb82b104f695ff8e1389f8cfa21ce182b57e856b2ace224fcfe11f7
+    image: mejiufaro/awg-webui:awg-v0.3.7@sha256:dd1719fe19d9495a3e3b7b0f329be4faf6101aca64b14f0a0713a7421b31b307
     container_name: amnezia-awg2
     depends_on:
       init: {condition: service_completed_successfully}
@@ -111,7 +111,7 @@ services:
 
   dns:
     <<: *runtime
-    image: mejiufaro/awg-webui:dns-v0.3.6@sha256:22e944821d3a298bf146983071484b9d4c9d9572ff5f055dbf935099cc7710ef
+    image: mejiufaro/awg-webui:dns-v0.3.7@sha256:90394364594cf8b67a08bc780b856e3804839fc8ba45bb8580f8b9305fba1f89
     network_mode: service:awg
     depends_on:
       awg: {condition: service_started, restart: true}
@@ -136,7 +136,7 @@ services:
 
   web:
     <<: *runtime
-    image: mejiufaro/awg-webui:v0.3.6@sha256:794edd675f9df18a83b88cf2b4a093eef63c4593359a7be3746a3427b91c1a6c
+    image: mejiufaro/awg-webui:v0.3.7@sha256:3bc02d0dadce6113cde8d0d406f46dc5c9b7dab7ba2ba868eba03b9565627e78
     depends_on:
       init: {condition: service_completed_successfully}
       dns: {condition: service_started}
@@ -158,7 +158,7 @@ services:
 
   wgcf:
     <<: *runtime
-    image: mejiufaro/awg-webui:warp-v0.3.6@sha256:d17f48580f4824e78b19411a23296f539194f862ecf362509fa6ac2051bb5aaf
+    image: mejiufaro/awg-webui:warp-v0.3.7@sha256:8e503451f8266eb8dfa2a7730599b3c98e7156c8a00821e17fff43224c28b4d2
     networks: [vpn]
     cap_add: [NET_ADMIN, NET_RAW]
     environment: {WARP_MODE: wgcf}
@@ -172,7 +172,7 @@ services:
 
   masque:
     <<: *runtime
-    image: mejiufaro/awg-webui:warp-v0.3.6@sha256:d17f48580f4824e78b19411a23296f539194f862ecf362509fa6ac2051bb5aaf
+    image: mejiufaro/awg-webui:warp-v0.3.7@sha256:8e503451f8266eb8dfa2a7730599b3c98e7156c8a00821e17fff43224c28b4d2
     networks: [vpn]
     cap_add: [NET_ADMIN, NET_RAW]
     devices: ["/dev/net/tun:/dev/net/tun"]
