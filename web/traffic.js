@@ -1,7 +1,12 @@
 /* Rolling traffic history. Server timestamps are epoch milliseconds. */
 (() => {
   'use strict';
-  const PERIODS = [15, 60, 180, 360, 720];
+  const PERIODS = new Map([
+    [15, '15 мин'], [60, '1 ч'], [180, '3 ч'], [360, '6 ч'],
+    [720, '12 ч'], [1440, '24 ч'], [10080, '7 дней'], [43200, '30 дней']
+  ]);
+  const summaries = new Map();
+  const day = new Intl.DateTimeFormat('ru-RU', {day:'2-digit', month:'2-digit'});
   const MAX_AGE = 720 * 60000;
   const GAP = 11000;
   const STALE = 18000;
@@ -11,7 +16,7 @@
   const clock = new Intl.DateTimeFormat('ru-RU', {hour:'2-digit', minute:'2-digit',hourCycle:'h23'});
   const precise = new Intl.DateTimeFormat('ru-RU', {day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
   let history = [], now = 0, period = 720, loading = false, failed = false, generation = 0;
-  let observer, selected = null, displayed = [];
+  let observer, selected = null, displayed = [], request, plotEnd = 0, stepMs = 6000;
 
   function rateText(value) {
     if (!Number.isFinite(value)) return '—';
@@ -27,9 +32,32 @@
   function reset() {
     generation++;
     observer?.disconnect();
+    summaries.clear();
     history = []; displayed = []; now = 0; period = 720; selected = null; failed = loading = false;
   }
+  // Keep the 6-second live readings independent of the selected time scale.
+  // Each response belongs to its requested period, even after rapid clicks.
+  async function loadSummary(minutes) {
+    if (minutes <= 720 || !request) return;
+    const cached = summaries.get(minutes);
+    if (cached?.busy || (cached && performance.now() - cached.checked < 60000)) return;
+    const session = generation;
+    const entry = {...cached, busy:true, error:false};
+    summaries.set(minutes, entry);
+    try {
+      const data = await request('/traffic?minutes='+minutes);
+      if (!Number.isFinite(data.now) || !(data.stepMs > 0) || !Array.isArray(data.points)) throw Error('history');
+      Object.assign(entry, data);
+    } catch { entry.error = true; }
+    finally {
+      entry.busy = false;
+      entry.checked = performance.now();
+      if (session === generation && period === minutes) draw();
+    }
+  }
   async function refresh(api) {
+    request = api;
+    loadSummary(period);
     if (loading) return;
     loading = true;
     const session = generation;
@@ -55,7 +83,7 @@
 
   function controls() {
     return '<div class="chart-toolbar"><div class="periods" role="group" aria-label="Интервал графика">' +
-      PERIODS.map(n => '<button type="button" data-period="'+n+'" aria-pressed="'+(period===n)+'">'+(n<60?n+' мин':n/60+' ч')+'</button>').join('') +
+      Array.from(PERIODS, ([n,label]) => '<button type="button" data-period="'+n+'" aria-pressed="'+(period===n)+'">'+label+'</button>').join('') +
       '</div><span class="chart-local">Местное время</span></div>';
   }
   function mount() {
@@ -67,12 +95,13 @@
       period = Number(btn.dataset.period);
       for (const el of document.querySelectorAll('[data-period]')) el.setAttribute('aria-pressed',String(el===btn));
       selected = null;
+      loadSummary(period);
       draw();
     });
     const inspect = e => {
       const box = plot.getBoundingClientRect();
       const f = Math.max(0, Math.min(1, (e.clientX - box.left) / box.width));
-      selected = now - (1 - f) * period * 60000;
+      selected = plotEnd - (1 - f) * period * 60000;
       showAt();
     };
     const close = () => {selected = null; showAt();};
@@ -107,18 +136,20 @@
   function showAt() {
     const marker = $('#chart-marker'), tip = $('#chart-tooltip');
     if (!marker || !tip) return;
-    const span = period*60000, start = now-span;
+    const span = period*60000, start = plotEnd-span;
     const hide = selected == null || selected<start || !displayed.length;
+    const opening = tip.hidden && !hide;
     marker.hidden = tip.hidden = hide;
     if (hide) return;
     const p = displayed[nearest(selected)];
-    const tolerance = Math.max(GAP, span / $('.chart-wrap').clientWidth);
+    const tolerance = Math.max(GAP, stepMs, span / $('.chart-wrap').clientWidth);
     const missing = Math.abs(selected-p.time)>tolerance;
     const stamp = missing ? selected : p.time;
     const left = (stamp-start)/span*100;
     marker.style.left=left+'%';
     tip.style.left=left+'%';
     tip.classList.toggle('left-of-marker',left>50);
+    if (opening) window.AWGMotion?.enter(tip,5);
     tip.textContent=precise.format(stamp)+'\n'+(missing ? 'Нет измерений' :
       '↓ Приём: '+rateText(p.rx)+'\n↑ Передача: '+rateText(p.tx));
   }
@@ -136,7 +167,8 @@
     }
     for (const p of data) {
       const x=Math.floor((p.time-start)*pixels/span);
-      const gap=!prev || p.time-prev.time>GAP;
+      const gap=!prev || (period<=720 ? p.time-prev.time>GAP :
+        Math.floor(p.time/stepMs)-Math.floor(prev.time/stepMs)>1);
       if(gap||col!==x)flush();
       if(gap){line=[];lines.push(line);}
       if (!bucket)bucket={first:p,min:p,max:p};
@@ -150,23 +182,35 @@
   function draw() {
     const plot = $('.chart-wrap');
     if (!plot) return;
-    const end = now || Date.now(), span = period*60000, start = end-span;
+    const summary = summaries.get(period);
+    const long = period > 720;
+    stepMs = summary?.stepMs || 6000;
+    plotEnd = Math.max(now, summary?.now || 0) || Date.now();
+    const end = plotEnd, span = period*60000, start = end-span;
     const width = Math.max(plot.clientWidth,1);
-    const divisions = width>=470 && period!==15 ? 6 : width>=275 || period===15 ? 3 : 2;
+    const divisions = width>=470 && period!==15 ? (period===10080 ? 7 : 6) : width>=275 || period===15 ? 3 : 2;
     const ticks = Array.from({length:divisions+1},(_,i)=>start+span*i/divisions);
-    $('#chart-axis').innerHTML=ticks.map((t,i)=>'<time datetime="'+new Date(t).toISOString()+'" title="'+precise.format(t)+'" style="left:'+(100*i/divisions)+'%">'+clock.format(t)+'</time>').join('');
+    const label = t => period>1440 ? day.format(t) : clock.format(t)+(period===1440?'<br>'+day.format(t):'');
+    $('#chart-axis').innerHTML=ticks.map((t,i)=>'<time datetime="'+new Date(t).toISOString()+'" title="'+precise.format(t)+'" style="left:'+(100*i/divisions)+'%">'+label(t)+'</time>').join('');
+    $('#chart-axis').classList.toggle('two-lines', period===1440);
+    $('.chart-local').textContent=long && summary?.stepMs ? 'Среднее за '+stepMs/60000+' мин · местное время' : 'Местное время';
     $('#chart-vertical').setAttribute('d', ticks.map((_,i)=>'M'+(600*i/divisions)+' 0V200').join(' '));
-    displayed = history.filter(p=>p.time>=start);
+    displayed = (long ? summary?.points || [] : history).filter(p=>p.time>=start && p.time<=end);
     const latest = displayed.at(-1);
-    const live = !failed && latest && end-latest.time<STALE ? latest : null;
+    const lastSample = history.at(-1);
+    const live = !failed && lastSample && end-lastSample.time<STALE ? lastSample : null;
     const peak = displayed.reduce((max,p)=>Math.max(max,p.rx,p.tx),0);
     const step = chartStep(peak);
     const ceiling = step * 4;
     $('#chart-scale').innerHTML = [4,3,2,1,0].map(n=>'<span>'+fine.format(n*step)+'</span>').join('');
     const empty = $('#chart-empty');
     empty.hidden = !!displayed.length;
-    empty.textContent = failed ? 'История временно недоступна' : 'Собираем первые измерения…';
-    $('#chart-note').textContent=failed?'Не удалось обновить историю':latest&&!live?'Нет свежих измерений':(displayed.length && displayed[0].time-start>60000?'Данные с '+clock.format(displayed[0].time):'');
+    empty.textContent = summary?.error || failed ? 'История временно недоступна' :
+      summary?.busy ? 'Загружаем историю…' : 'Собираем первые измерения…';
+    const first = displayed[0];
+    $('#chart-note').textContent=failed || summary?.error ? 'Не удалось обновить историю' :
+      latest&&!live?'Нет свежих измерений':first && first.time-start>Math.max(60000,stepMs) ?
+      'Данные с '+(long?day.format(first.time)+' ':'')+clock.format(first.time):'';
     $('#traffic-rate').textContent=live?rateText(live.rx+live.tx):'—';
     const x=p=>((p.time-start)/span*600).toFixed(3);
     for(const key of ['rx','tx']) {
@@ -177,8 +221,8 @@
       if(key==='rx')$('#chart-area').setAttribute('d',lines.map((l,i)=>paths[i]+'L'+x(l.at(-1))+' 200L'+x(l[0])+' 200Z').join(' '));
       $('#rate-'+key).textContent=rateText(live?.[key]);
       const dot=$('#point-'+key);
-      dot.hidden=!live;
-      if(live){dot.style.left=(100*(live.time-start)/span)+'%';dot.style.top=y(live)/2+'%';}
+      dot.hidden=!latest || !live;
+      if(!dot.hidden){dot.style.left=(100*(latest.time-start)/span)+'%';dot.style.top=y(latest)/2+'%';}
     }
     showAt();
   }

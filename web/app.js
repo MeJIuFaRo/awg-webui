@@ -6,10 +6,11 @@ const $$ = (s, root=document) => [...root.querySelectorAll(s)];
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const icon = name => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
 const view = $('#view'), modal = $('#modal');
+const motion = window.AWGMotion;
 const state = {status:null,dns:null,page:'overview',dnsTab:'lists',timer:null,search:'',busy:false};
 const titles={overview:'Обзор',clients:'Клиенты',dns:'DNS-фильтр',settings:'Настройки'};
 
-function toast(message,error=false){const n=document.createElement('div');n.className=`toast${error?' error':''}`;n.textContent=message;$('#toasts').append(n);setTimeout(()=>n.remove(),5000);}
+function toast(message,error=false){const n=document.createElement('div');n.className=`toast${error?' error':''}`;n.textContent=message;$('#toasts').append(n);motion.notice(n,error);}
 async function api(path,method='GET',body){
   const options={method,credentials:'same-origin',headers:{Accept:'application/json'}};
   if(method!=='GET'){options.headers['X-AWG']='1';options.headers['Content-Type']='application/json';options.body=JSON.stringify(body??{});}
@@ -33,7 +34,7 @@ function toggleHTML(label,checked,action,id=''){return `<span class="toggle-slot
 function metric(label,value,caption,ico){return `<article class="card metric-card"><div class="metric-top"><span class="metric-label">${label}</span><span class="metric-icon">${icon(ico)}</span></div><div class="metric-value">${value}</div><div class="metric-caption">${caption}</div></article>`;}
 function head(eyebrow,title,subtitle,actions=''){return `<div class="page-head"><div><div class="eyebrow">${eyebrow}</div><h1>${title}</h1><p>${subtitle}</p></div>${actions?`<div class="head-actions">${actions}</div>`:''}</div>`;}
 function primary(action,label,ico='plus'){return `<sakuga-button data-action="${action}">${ico?`${icon(ico)} `:''}${label}</sakuga-button>`;}
-function setTheme(theme){document.documentElement.dataset.theme=theme;try{localStorage.setItem('awg-theme',theme);}catch{}$('#theme').innerHTML=icon(theme==='dark'?'sun':'moon');}
+function setTheme(theme){document.documentElement.dataset.theme=theme;try{localStorage.setItem('awg-theme',theme);}catch{}$('#theme use').setAttribute('href',theme==='dark'?'#i-sun':'#i-moon');}
 try{setTheme(localStorage.getItem('awg-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'));}catch{setTheme('light');}
 $('#theme').addEventListener('click',()=>setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark'));
 
@@ -41,7 +42,8 @@ function showLogin(message=''){
   clearInterval(state.timer);state.timer=null;state.status=null;state.dns=null;AWGTraffic.reset();
   if(modal.open)modal.close();$('#loading').hidden=true;$('#app').hidden=true;$('#login').hidden=false;
   $('#login').innerHTML=`<div class="login-card"><div class="brand"><span class="brand-mark"><span></span><i></i></span><span class="brand-copy"><strong>AWG<span>.</span></strong><small>CONTROL PLANE</small></span></div><h1>С возвращением</h1><p>Войдите, чтобы управлять своей приватной сетью.</p><form id="login-form" class="form-grid"><div class="field"><label for="username">Имя пользователя</label><input id="username" name="username" autocomplete="username" required autofocus></div><div class="field"><label for="password">Пароль</label><input id="password" name="password" type="password" autocomplete="current-password" required></div><div class="form-error" role="alert">${esc(message)}</div><button class="button full" type="submit">Войти в панель ${icon('chevron')}</button></form></div><div class="login-footer"><span>✳</span> &nbsp;ВАША СЕТЬ. ВАШИ ПРАВИЛА.</div>`;
-  $('#login-form').addEventListener('submit',async e=>{e.preventDefault();const form=e.currentTarget,button=$('button',form),error=$('.form-error',form);button.disabled=true;error.textContent='';try{await api('/login','POST',{username:form.username.value,password:form.password.value});form.password.value='';await start();}catch(err){error.textContent=err.message;}finally{button.disabled=false;}});
+  motion.enter($('.login-card'),12);
+  $('#login-form').addEventListener('submit',async e=>{e.preventDefault();const form=e.currentTarget,button=$('button',form),error=$('.form-error',form);button.disabled=true;error.textContent='';try{await api('/login','POST',{username:form.username.value,password:form.password.value});form.password.value='';await start();}catch(err){error.textContent=err.message;motion.result(error,true);}finally{button.disabled=false;}});
 }
 async function start(){
   $('#loading').hidden=false;$('#login').hidden=true;
@@ -63,17 +65,9 @@ try { setScale(Number(localStorage.getItem('awg-scale')), false); } catch { setS
 $('#scale-down').addEventListener('click',()=>setScale(scale-10));
 $('#scale-up').addEventListener('click',()=>setScale(scale+10));
 $('#scale-reset').addEventListener('click',()=>setScale(100));
-// Compact controls share the existing effect layer; nothing moves at rest.
-document.addEventListener('click',e=>{
-  const btn=e.target.closest?.('.periods button,.scale-controls button');
-  const fx=window.SakugaFX;
-  if(!btn || !fx || fx.calm)return;
-  const p=fx.at(btn,.84,.16);
-  fx.ticks(p.x,p.y,{n:3,r:6,len:7,life:.25});
-});
 async function poll(){if(state.busy)return;state.busy=true;try{const data=await api('/status');state.status=data;$('#offline').hidden=true;updateChrome();if(state.page==='overview'){updateOverview();AWGTraffic.refresh(api);}if(state.page==='clients')updateClientStats();if(state.page==='settings')updateSettings();}catch(err){if(!$('#app').hidden)$('#offline').hidden=false;}finally{state.busy=false;}}
 function updateChrome(){const s=state.status;if(!s)return;$('#nav-count').textContent=number((s.clients||[]).length);const h=$('#top-health');h.innerHTML=`<span class="status-dot ${s.healthy?'good':'bad'}"></span><span>${s.healthy?'Сервер работает':'Нет соединения'}</span>`;}
-function navigate(){const page=location.hash.slice(1).split('?')[0];state.page=titles[page]?page:'overview';$$('[data-nav]').forEach(n=>n.classList.toggle('active',n.dataset.nav===state.page));$('#top-title').textContent=titles[state.page];if(state.page==='dns'){renderDNSLoading();loadDNS();}else render();window.scrollTo(0,0);}
+function navigate(){const page=location.hash.slice(1).split('?')[0];state.page=titles[page]?page:'overview';$$('[data-nav]').forEach(n=>n.classList.toggle('active',n.dataset.nav===state.page));$('#top-title').textContent=titles[state.page];if(state.page==='dns'){renderDNSLoading();loadDNS();}else render();window.scrollTo(0,0);motion.enter(view,10);}
 window.addEventListener('hashchange',navigate);
 function render(){if(!state.status)return;if(state.page==='overview')renderOverview();if(state.page==='clients')renderClients();if(state.page==='settings')renderSettings();}
 
@@ -124,9 +118,10 @@ function renderClientRows(){const q=state.search.trim().toLocaleLowerCase('ru-RU
 function updateClientStats(){for(const c of state.status.clients||[]){const node=$$('[data-client-state]').find(n=>n.dataset.clientState===String(c.id));if(node)node.textContent=statusText(c);const traffic=$$('[data-client-traffic]').find(n=>n.dataset.clientTraffic===String(c.id));if(traffic)traffic.textContent=`${bytes(c.rx)} / ${bytes(c.tx)}`;}}
 
 function showModal(title,description,content,onSubmit,submit='Сохранить',danger=false){
+  profile=null;
   modal.classList.remove('profile-modal','profile-zoom');
   modal.innerHTML=`<div class="modal-inner"><div class="modal-head"><div><h2>${esc(title)}</h2>${description?`<p>${esc(description)}</p>`:''}</div><button class="icon-button" type="button" data-action="close-modal" aria-label="Закрыть">${icon('close')}</button></div><form id="modal-form" class="form-grid">${content}<div class="form-error" role="alert"></div><div class="form-actions"><button type="button" class="button secondary" data-action="close-modal">Отмена</button>${submit?`<button type="submit" class="button ${danger?'danger':''}">${esc(submit)}</button>`:''}</div></form></div>`;
-  if(!modal.open)modal.showModal();const form=$('#modal-form',modal);form.addEventListener('submit',async e=>{e.preventDefault();const button=$('[type=submit]',form),err=$('.form-error',form);if(!button)return;button.disabled=true;err.textContent='';try{const result=await onSubmit(form);if(result!==false&&modal.open)modal.close();}catch(ex){err.textContent=ex.message;}finally{button.disabled=false;}});
+  if(!modal.open)modal.showModal();motion.openDialog();const form=$('#modal-form',modal);form.addEventListener('submit',async e=>{e.preventDefault();const button=$('[type=submit]',form),err=$('.form-error',form);if(!button)return;button.disabled=true;err.textContent='';try{const result=await onSubmit(form);if(result!==false&&modal.open&&form.isConnected)modal.close();}catch(ex){err.textContent=ex.message;motion.result(err,true);}finally{button.disabled=false;}});
 }
 function confirmAction(title,description,body,action,submit='Продолжить'){showModal(title,description,`<div class="notice">${esc(body)}</div>`,action,submit,true);}
 function clientById(id){return (state.status.clients||[]).find(c=>String(c.id)===String(id));}
@@ -135,13 +130,23 @@ function createClient(){showModal('Новый клиент','Создайте о
 function editClient(id){const c=clientById(id);if(!c)return;showModal('Название клиента','Изменение не влияет на существующее подключение.',`<div class="field"><label for="client-name">Название устройства</label><input id="client-name" name="name" value="${esc(c.name)}" maxlength="100" required autofocus></div>`,async f=>{const name=f.elements.name.value.trim();if(!name)throw new Error('Укажите название клиента');await api(`/clients/${encodeURIComponent(id)}`,'PATCH',{name});await reloadStatus();if(state.page==='clients')renderClients();toast('Название обновлено');});}
 function deleteClient(id){const c=clientById(id);if(!c)return;confirmAction('Удалить клиента?',c.name,'Профиль и доступ этого устройства будут удалены.',async()=>{await api(`/clients/${encodeURIComponent(id)}`,'DELETE',{});await reloadStatus();if(state.page==='clients')renderClients();if(state.page==='overview')updateOverview();toast('Клиент удалён');},'Удалить');}
 function rotateClient(id){const c=clientById(id);if(!c)return;confirmAction('Обновить ключи?',c.name,'Текущий профиль перестанет работать. После обновления установите новый профиль на устройство.',async()=>{await api(`/clients/${encodeURIComponent(id)}/rotate`,'POST',{});await reloadStatus();toast('Ключи обновлены');await showProfile(id);return false;},'Обновить ключи');}
+// Native disabled buttons may lose focus while a PATCH is pending. Do not
+// take the focus back if the user moved on to another control.
+function lockSwitch(el) {
+  const focused = document.activeElement===el;
+  el.disabled=true;
+  return () => {
+    el.disabled=false;
+    if(focused && el.isConnected && document.activeElement===document.body) el.focus({preventScroll:true});
+  };
+}
 async function toggleClient(el) {
   const id=el.dataset.id,c=clientById(id);
   if (!c) return;
   const field={'client-enabled':'enabled','client-filter':'filter','client-warp':'warp'}[el.dataset.action];
   if (!field) return;
   const old=field==='warp'?c.warp!==false:!!c[field],next=el.checked;
-  el.disabled=true;
+  const unlock=lockSwitch(el);
   try {
     await api('/clients/'+encodeURIComponent(id),'PATCH',{[field]:next});
     const current=clientById(id);
@@ -151,10 +156,23 @@ async function toggleClient(el) {
     updateClientStats();
     toast(field==='warp'?(next?'WARP разрешён при включении на сервере':'Для клиента выбран прямой выход'):'Настройка сохранена');
   }catch(e){el.checked=old;toast(e.message,true);}
-  finally{el.disabled=false;}
+  finally{unlock();}
 }
 let profile=null;
-async function showProfile(id){const c=clientById(id);if(!c)return;showModal('Профиль подключения',c.name,'<div class="notice">Получаем профиль…</div>',null,'');try{const data=await api(`/clients/${encodeURIComponent(id)}/profile`,'POST',{});profile={...data,name:c.name,tab:'conf',qrIndex:0};renderProfile();}catch(e){if(modal.open)$('.notice',modal).textContent=e.message;}}
+async function showProfile(id) {
+  const c=clientById(id);
+  if(!c) return;
+  showModal('Профиль подключения',c.name,'<div class="notice">Получаем профиль…</div>',null,'');
+  const pending=$('.notice',modal);
+  try {
+    const data=await api('/clients/'+encodeURIComponent(id)+'/profile','POST',{});
+    if(!modal.open || !pending.isConnected) return;
+    profile={...data,name:c.name,tab:'conf',qrIndex:0};
+    renderProfile();
+  } catch(e) {
+    if(modal.open && pending.isConnected) { pending.textContent=e.message; motion.result(pending,true); }
+  }
+}
 function validQR(src){return typeof src==='string'&&/^data:image\/png;base64,[A-Za-z0-9+/=\r\n]+$/.test(src);}
 function renderProfile(){
   if(!profile||!modal.open)return;modal.classList.add('profile-modal');
@@ -165,28 +183,65 @@ function renderProfile(){
   const zoomPages=multi?`<div class="qr-zoom-pages"><button class="icon-button" data-action="qr-prev" ${prev} aria-label="Предыдущий QR-код">←</button><strong aria-live="polite">${profile.qrIndex+1} / ${images.length}</strong><button class="icon-button" data-action="qr-next" ${next} aria-label="Следующий QR-код">→</button></div>`:'';
   const hint=isConf?'Отсканируйте QR-код или скачайте конфигурацию.':multi?'Сканируйте коды по порядку или откройте ссылку в совместимом приложении.':'Отсканируйте QR-код или откройте ссылку в совместимом приложении.';
   modal.innerHTML=`<div class="modal-inner profile-layout"><div class="qr-zoom-bar"><button class="button secondary" data-action="qr-zoom-close">✕ Закрыть</button>${zoomPages}</div><div class="profile-display"><div class="profile-qr">${current?`<button class="profile-qr-action" type="button" data-action="qr-zoom" aria-label="Увеличить QR-код"><img src="${current}" alt="QR-код профиля ${profile.qrIndex+1} из ${images.length}"><span class="qr-expand-hint">⛶ Увеличить QR-код</span></button>`:`<div class="notice profile-qr-placeholder">${isConf?'QR-код недоступен. Скачайте .conf или перейдите к vpn://.':'QR-код недоступен.'}</div>`}</div></div><div class="profile-info"><div class="modal-head"><div><h2>Профиль подключения</h2><p>${esc(profile.name)} · используйте только на доверенном устройстве</p></div><button class="icon-button" data-action="close-modal" aria-label="Закрыть">${icon('close')}</button></div><div class="tabs-line"><button class="button ${isConf?'subtle':'secondary'}" data-action="profile-conf">Файл .conf</button><button class="button ${!isConf?'subtle':'secondary'}" data-action="profile-vpn">Ссылка vpn://</button></div><p class="help">${hint}</p>${pages}<pre class="profile-data">${esc(value||'Нет данных')}</pre><div class="button-row"><button class="button secondary" data-action="copy-profile">${icon('copy')} Копировать</button>${isConf?`<button class="button" data-action="download-profile">${icon('download')} Скачать .conf</button>`:''}</div></div></div>`;
+  motion.profile(modal.classList.contains('profile-zoom'));
 }
-function profileZoom(on){if(!modal.open||!profile)return;modal.classList.toggle('profile-zoom',on);requestAnimationFrame(()=>$(on?'[data-action="qr-zoom-close"]':'[data-action="qr-zoom"]',modal)?.focus({preventScroll:true}));}
+function profileZoom(on){if(!modal.open||!profile)return;modal.classList.toggle('profile-zoom',on);motion.profile(on);requestAnimationFrame(()=>$(on?'[data-action="qr-zoom-close"]':'[data-action="qr-zoom"]',modal)?.focus({preventScroll:true}));}
 modal.addEventListener('cancel',e=>{if(modal.classList.contains('profile-zoom')){e.preventDefault();profileZoom(false);}});
-async function copyText(text){try{await navigator.clipboard.writeText(text);}catch{const el=document.createElement('textarea');el.value=text;el.style.position='fixed';el.style.left='-9999px';document.body.append(el);el.select();const ok=document.execCommand('copy');el.remove();if(!ok)throw new Error('Не удалось скопировать');}toast('Скопировано');}
-function downloadProfile(){const name=String(profile.name||'awg').replace(/[^a-zA-Z0-9а-яА-ЯёЁ_.-]+/g,'_').slice(0,80)||'awg';const url=URL.createObjectURL(new Blob([profile.config||''],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=`${name}.conf`;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
-modal.addEventListener('close',()=>{profile=null;modal.innerHTML='';modal.classList.remove('profile-modal','profile-zoom');});
+async function copyText(text){try{await navigator.clipboard.writeText(text);}catch{const el=document.createElement('textarea');el.value=text;el.style.position='fixed';el.style.left='-9999px';const restore=document.activeElement;(modal.open?modal:document.body).append(el);el.select();try{if(!document.execCommand('copy'))throw new Error('Не удалось скопировать');}finally{el.remove();restore?.focus({preventScroll:true});}}toast('Скопировано');}
+function downloadProfile(){const name=String(profile.name||'awg').replace(/[^a-zA-Z0-9а-яА-ЯёЁ_.-]+/g,'_').slice(0,80)||'awg';const url=URL.createObjectURL(new Blob([profile.config||''],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=`${name}.conf`;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);motion.result($('[data-action="download-profile"]'));}
+modal.addEventListener('close',()=>{if(modal.open)return;profile=null;modal.innerHTML='';modal.classList.remove('profile-modal','profile-zoom');});
 
 function renderDNSLoading(){view.innerHTML=head('ЗАЩИТА И МАРШРУТИЗАЦИЯ','DNS-фильтр','Управляйте списками блокировки и маршрутами запросов.')+'<div class="card empty">Загружаем настройки DNS…</div>';}
 async function loadDNS(){try{state.dns=await api('/dns');if(state.page==='dns')renderDNS();}catch(e){if(state.page==='dns')view.innerHTML=head('ЗАЩИТА И МАРШРУТИЗАЦИЯ','DNS-фильтр','Управляйте списками блокировки и маршрутами запросов.')+`<div class="card empty"><strong>Не удалось загрузить DNS</strong>${esc(e.message)}<p><button class="button secondary" data-action="reload-dns">Повторить</button></p></div>`;}}
-function renderDNS(){const d=state.dns;if(!d||state.page!=='dns')return;const lists=d.lists||[],rules=d.rules||[];view.innerHTML=head('ЗАЩИТА И МАРШРУТИЗАЦИЯ','DNS-фильтр','Контроль запросов и правила для вашей сети.')+`<div class="stats-strip"><div class="card compact-metric"><small>ВСЕГО ЗАПРОСОВ</small><strong>${number(d.queries)}</strong></div><div class="card compact-metric"><small>ЗАБЛОКИРОВАНО</small><strong>${number(d.blocked)}</strong></div><div class="card compact-metric"><small>СПИСКОВ АКТИВНО</small><strong>${number(lists.filter(x=>x.enabled).length)} / ${number(lists.length)}</strong></div></div><div class="dns-layout"><div class="dns-main"><section class="card panel"><div class="dns-tabs"><button data-action="dns-tab-lists" class="${state.dnsTab==='lists'?'active':''}">Списки блокировки <span>${number(lists.length)}</span></button><button data-action="dns-tab-rules" class="${state.dnsTab==='rules'?'active':''}">Маршруты DNS <span>${number(rules.length)}</span></button></div><div id="dns-content"></div></section><section class="card panel"><div class="panel-head"><div><h2>Проверить запрос</h2><p>Узнайте, как DNS обработает домен для конкретного клиента</p></div>${icon('search')}</div><form id="dns-check-form" class="form-grid"><div class="field"><label for="check-ip">IP клиента</label><input id="check-ip" name="ip" placeholder="IP-адрес клиента" required></div><div class="field"><label for="check-domain">Домен</label><input id="check-domain" name="domain" placeholder="example.com" required></div><div class="field"><label for="check-type">Тип запроса</label><select id="check-type" name="type"><option>A</option><option>AAAA</option><option>TXT</option><option>MX</option><option>CNAME</option><option>NS</option></select></div><button class="button secondary" type="submit">${icon('search')} Проверить</button><div id="check-result" aria-live="polite"></div></form></section></div><aside class="dns-side"><section class="card panel"><div class="panel-head"><div><h2>Настройки фильтра</h2><p>Действуют для клиентов с включённым DNS-фильтром</p></div></div><div class="switch-line"><div><strong>DNS-фильтрация</strong><small>Блокировать домены из списков</small></div>${toggleHTML('DNS-фильтрация',d.enabled,'dns-enabled')}</div><div class="switch-line"><div><strong>Автообновление</strong><small>Для списков по URL</small></div>${toggleHTML('Автообновление списков',d.autoUpdate,'dns-auto')}</div><div class="field" style="margin-top:16px"><label for="update-time">Время обновления</label><input id="update-time" type="time" value="${esc(d.updateTime||'')}" aria-label="Время автообновления"><small>Время сервера</small></div></section><section class="card panel"><div class="panel-head"><div><h2>Как это работает</h2><p>Чистый и предсказуемый DNS</p></div>${icon('shield')}</div><div class="notice">Сначала проверяются списки блокировки, затем маршруты DNS сверху вниз. Используется первое совпадение, иначе — общий резолвер. При отказе выбранного резолвера возвращается SERVFAIL.</div></section></aside></div>`;
+function renderDNS(){const d=state.dns;if(!d||state.page!=='dns')return;const lists=d.lists||[],rules=d.rules||[];view.innerHTML=head('ЗАЩИТА И МАРШРУТИЗАЦИЯ','DNS-фильтр','Контроль запросов и правила для вашей сети.')+`<div class="stats-strip"><div class="card compact-metric"><small>ВСЕГО ЗАПРОСОВ</small><strong>${number(d.queries)}</strong></div><div class="card compact-metric"><small>ЗАБЛОКИРОВАНО</small><strong>${number(d.blocked)}</strong></div><div class="card compact-metric"><small>СПИСКОВ АКТИВНО</small><strong>${number(lists.filter(x=>x.enabled).length)} / ${number(lists.length)}</strong></div></div><div class="dns-layout"><div class="dns-main"><section class="card panel"><div class="dns-tabs"><button data-action="dns-tab-lists" class="${state.dnsTab==='lists'?'active':''}">Списки блокировки <span>${number(lists.length)}</span></button><button data-action="dns-tab-rules" class="${state.dnsTab==='rules'?'active':''}">Маршруты DNS <span>${number(rules.length)}</span></button></div><div id="dns-content"></div></section><section class="card panel"><div class="panel-head"><div><h2>Проверить запрос</h2><p>Узнайте, как DNS обработает домен для конкретного клиента</p></div>${icon('search')}</div><form id="dns-check-form" class="form-grid"><div class="field"><label for="check-ip">IP клиента</label><input id="check-ip" name="ip" placeholder="IP-адрес клиента" required></div><div class="field"><label for="check-domain">Домен</label><input id="check-domain" name="domain" placeholder="example.com" required></div><div class="field"><label for="check-type">Тип запроса</label><select id="check-type" name="type"><option>A</option><option>AAAA</option><option>TXT</option><option>MX</option><option>CNAME</option><option>NS</option></select></div><button class="button secondary" type="submit">${icon('search')} Проверить</button><div id="check-result" aria-live="polite"></div></form></section></div><aside class="dns-side"><section class="card panel"><div class="panel-head"><div><h2>Настройки фильтра</h2><p>Действуют для клиентов с включённым DNS-фильтром</p></div></div><div class="switch-line"><div><strong>DNS-фильтрация</strong><small>Блокировать домены из списков</small></div>${toggleHTML('DNS-фильтрация',d.enabled,'dns-enabled')}</div><div class="switch-line"><div><strong>Автообновление</strong><small>Для списков по URL</small></div>${toggleHTML('Автообновление списков',d.autoUpdate,'dns-auto')}</div><div class="field" style="margin-top:16px"><label for="update-time">Время обновления</label><input id="update-time" type="time" value="${esc(d.updateTime||'')}" aria-label="Время автообновления"><small>Время сервера</small></div></section><section class="card panel"><div class="panel-head"><div><h2>Как это работает</h2><p>Чистый и предсказуемый DNS</p></div>${icon('shield')}</div><div class="notice">Первый подходящий маршрут сверху вниз имеет приоритет над блокировкой. Если все его резолверы недоступны, вернётся SERVFAIL. Без маршрута действуют списки блокировки и общий резолвер.</div></section></aside></div>`;
   renderDNSContent();$('#check-ip').value=(state.status.clients||[]).map(c=>String(c.ip||'').split('/')[0]).find(isIP)||'';$('#update-time').addEventListener('change',async e=>{const old=state.dns.updateTime;try{state.dns=await api('/dns','PATCH',{updateTime:e.target.value});toast('Время обновления сохранено');}catch(ex){e.target.value=old||'';toast(ex.message,true);}});$('#dns-check-form').addEventListener('submit',checkDNS);
 }
 function renderDNSContent(){const root=$('#dns-content');if(!root)return;const d=state.dns,isLists=state.dnsTab==='lists',rows=isLists?(d.lists||[]):(d.rules||[]);root.innerHTML=`<div class="panel-head"><div><h2>${isLists?'Списки блокировки':'Маршруты DNS'}</h2><p>${isLists?'Источники доменов, которые следует блокировать':'Резолверы для отдельных доменов'}</p></div><div class="head-actions">${isLists?`<button class="button secondary" data-action="refresh-all" title="Обновить все URL">${icon('refresh')} <span>Обновить</span></button>`:''}<button class="button" data-action="${isLists?'add-list':'add-rule'}">${icon('plus')} Добавить</button></div></div><p class="sort-instruction">Перетаскивайте за ручку ⠿ или меняйте порядок стрелками на клавиатуре и кнопками.</p>${rows.length?'<sakuga-sortable id="dns-sort" role="list" aria-label="Порядок DNS"></sakuga-sortable>':`<div class="empty"><strong>${isLists?'Списков пока нет':'Маршрутов пока нет'}</strong>${isLists?'Добавьте URL, файл или свой список доменов.':'Для запросов будет использоваться общий резолвер.'}</div>`}`;
+  for (const tab of $$('.dns-tabs button')) {
+    const active=tab.dataset.action==='dns-tab-'+state.dnsTab;
+    tab.classList.toggle('active',active);
+    tab.setAttribute('aria-pressed',String(active));
+  }
+  motion.enter(root);
   const sort=$('#dns-sort');if(!sort)return;sort.entries=rows.map(item=>({id:item.id,name:isLists?item.name:item.domain,details:isLists?`${item.error?`Ошибка: ${item.error}`:item.url||'Ручной список'} · ${number(item.count)} доменов · ${updated(item.updated)}`:`${item.subdomains?'Включая поддомены · ':''}${(item.upstreams||[]).join(', ')||'Нет резолверов'}`,error:!!item.error,enabled:item.enabled,refresh:isLists&&!!item.url}));
   sort.addEventListener('rowaction',e=>dnsRowAction(e.detail));sort.addEventListener('reorder',async e=>{const previous=state.dns,ids=e.detail.items;sort.style.pointerEvents='none';try{if(isLists)state.dns=await api('/dns/order','PUT',{ids});else{const byId=new Map((previous.rules||[]).map(r=>[String(r.id),r]));state.dns=await api('/dns/rules','PUT',{rules:ids.map(id=>byId.get(String(id))).filter(Boolean)});}toast('Порядок сохранён');}catch(ex){state.dns=previous;renderDNSContent();toast(ex.message,true);}finally{sort.style.pointerEvents='';}});
 }
 async function dnsRowAction({id,action}){const isLists=state.dnsTab==='lists',items=isLists?state.dns.lists:state.dns.rules,item=(items||[]).find(x=>String(x.id)===String(id));if(!item)return;if(action==='edit'){isLists?editList(item):editRule(item);return;}if(action==='delete'){confirmAction(isLists?'Удалить список?':'Удалить маршрут?',isLists?item.name:item.domain,isLists?'Список перестанет участвовать в фильтрации.':'Запросы больше не будут направляться по этому правилу.',async()=>{if(isLists)state.dns=await api(`/dns/lists/${encodeURIComponent(id)}`,'DELETE',{});else state.dns=await api('/dns/rules','PUT',{rules:state.dns.rules.filter(x=>String(x.id)!==String(id))});renderDNS();toast('Удалено');},'Удалить');return;}try{if(action==='refresh')state.dns=await api('/dns/refresh','POST',{id});if(action==='toggle'){if(isLists)state.dns=await api(`/dns/lists/${encodeURIComponent(id)}`,'PATCH',{enabled:!item.enabled});else state.dns=await api('/dns/rules','PUT',{rules:state.dns.rules.map(x=>String(x.id)===String(id)?{...x,enabled:!x.enabled}:x)});}renderDNS();const failed=action==='refresh'&&(state.dns.lists||[]).find(x=>String(x.id)===String(id))?.error;if(failed)toast(`Ошибка обновления: ${failed}`,true);else toast(action==='refresh'?'Список обновлён':'Настройка сохранена');}catch(e){toast(e.message,true);}}
-async function toggleDNS(el){const field=el.dataset.action==='dns-enabled'?'enabled':'autoUpdate',old=!!state.dns[field],next=el.checked;el.disabled=true;try{state.dns=await api('/dns','PATCH',{[field]:next});toast('Настройка сохранена');}catch(e){el.checked=old;toast(e.message,true);}finally{el.disabled=false;}}
-async function checkDNS(e){e.preventDefault();const f=e.currentTarget,button=$('[type=submit]',f),out=$('#check-result');button.disabled=true;out.innerHTML='';try{const ip=f.elements.ip.value.trim();if(!isIP(ip))throw new Error('Укажите корректный IP-адрес клиента');const r=await api('/dns/check','POST',{ip,domain:f.elements.domain.value.trim(),type:f.elements.type.value});out.innerHTML=`<div class="result-box"><strong>${r.blocked?'Запрос заблокирован':'Запрос обработан'}</strong><br>Фильтрация: ${r.filtered?'да':'нет'}<br>${r.list?`Список: ${esc(r.list)}<br>`:''}${r.rule?`Маршрут: ${esc(r.rule)}<br>`:''}${r.upstream?`Резолвер: ${esc(r.upstream)}<br>`:''}Ответ: ${esc((r.answers||[]).join(', ')||r.rcode||'нет данных')}<br>Время: ${esc(r.ms??'—')} мс · ${r.cached?'из кеша':'не из кеша'}</div>`;}catch(ex){out.innerHTML=`<div class="form-error" role="alert">${esc(ex.message)}</div>`;}finally{button.disabled=false;}}
+async function toggleDNS(el){const field=el.dataset.action==='dns-enabled'?'enabled':'autoUpdate',old=!!state.dns[field],next=el.checked;const unlock=lockSwitch(el);try{state.dns=await api('/dns','PATCH',{[field]:next});toast('Настройка сохранена');}catch(e){el.checked=old;toast(e.message,true);}finally{unlock();}}
+function dnsResult(r) {
+  const failed = r.rcode==='SERVFAIL';
+  const title = r.blocked ? 'Запрос заблокирован' : failed ? 'Не удалось получить ответ' : 'Запрос обработан';
+  const filtered = r.filtered && r.blocked && r.list && !r.rule && !r.blockedCname;
+  const lines = ['Фильтрация: '+(filtered?'да':'нет')];
+  if (r.blockedCname) lines.push('Заблокирован CNAME: '+r.blockedCname);
+  if (r.blocked && r.list) lines.push('Список блокировки: '+r.list);
+  if (r.rule) {
+    if (r.upstream) lines.push('Перенаправлено на: '+r.upstream);
+    lines.push('Маршрут DNS: '+r.rule);
+  } else if (r.upstream) lines.push('Резолвер: '+r.upstream);
+  lines.push('Ответ: '+((r.answers||[]).join(', ') || r.rcode || 'нет данных'));
+  lines.push('Время: '+(r.ms??'—')+' мс · '+(r.cached?'из кеша':'не из кеша'));
+  return '<div class="result-box"><strong>'+title+'</strong><br>'+lines.map(esc).join('<br>')+'</div>';
+}
+async function checkDNS(e) {
+  e.preventDefault();
+  const f=e.currentTarget, button=$('[type=submit]',f), out=$('#check-result');
+  button.disabled=true;
+  out.replaceChildren();
+  try {
+    const ip=f.elements.ip.value.trim();
+    if(!isIP(ip)) throw new Error('Укажите корректный IP-адрес клиента');
+    const r=await api('/dns/check','POST',{ip,domain:f.elements.domain.value.trim(),type:f.elements.type.value});
+    out.innerHTML=dnsResult(r);
+    motion.result(out.firstElementChild,r.rcode==='SERVFAIL');
+  } catch(ex) {
+    out.innerHTML='<div class="form-error" role="alert">'+esc(ex.message)+'</div>';
+    motion.result(out.firstElementChild,true);
+  } finally { button.disabled=false; }
+}
 
 function editList(item=null){const editing=!!item,mode=editing&&item.url?'url':editing?'text':'url';showModal(editing?'Изменить список':'Добавить список','Поддерживаются URL, текстовый файл и ручной ввод.',`<div class="field"><label for="list-name">Название</label><input id="list-name" name="name" value="${esc(item?.name||'')}" maxlength="120" required placeholder="Например, Реклама"></div><div class="field"><label for="list-source">Источник</label><select id="list-source" name="source"><option value="url" ${mode==='url'?'selected':''}>URL</option><option value="file">Файл</option><option value="text" ${mode==='text'?'selected':''}>Редактор</option></select></div><div class="field source-url"><label for="list-url">URL списка</label><input id="list-url" name="url" type="url" value="${esc(item?.url||'')}" placeholder="https://example.com/hosts.txt"></div><div class="field source-file" hidden><label for="list-file">Текстовый файл</label><input id="list-file" name="file" type="file" accept=".txt,.list,.hosts,text/plain"><small>До 32 МиБ. Содержимое будет загружено на сервер.</small></div><div class="field source-text" hidden><label for="list-text">Домены или hosts</label><textarea id="list-text" name="text" placeholder="example.com&#10;ads.example.org"></textarea><small>${editing?'Сохранённый текст недоступен для просмотра. Введите новый текст, чтобы заменить его; оставьте поле пустым, чтобы сохранить текущий.':'По одному домену или записи hosts в строке.'}</small></div>`,async f=>{const name=f.elements.name.value.trim(),source=f.elements.source.value,payload={name};if(!name)throw new Error('Укажите название списка');if(source==='url'){const url=f.elements.url.value.trim();if(!url)throw new Error('Укажите URL списка');if(!editing||url!==item.url)payload.url=url;}else if(source==='text'){const text=f.elements.text.value;if(!editing&&!text.trim())throw new Error('Введите список доменов');if(text.trim())payload.text=text;}else{const file=f.elements.file.files[0];if(!file)throw new Error('Выберите файл');if(file.size>32*1024*1024)throw new Error('Файл больше 32 МиБ');payload.text=await file.text();if(!payload.text.trim())throw new Error('Файл пуст');}if(!editing){payload.url=payload.url||'';payload.text=payload.text||'';payload.enabled=true;state.dns=await api('/dns/lists','POST',payload);}else state.dns=await api(`/dns/lists/${encodeURIComponent(item.id)}`,'PATCH',payload);renderDNS();toast(editing?'Список сохранён':'Список добавлен');},editing?'Сохранить':'Добавить');
-  const form=$('#modal-form',modal),select=form.elements.source;function source(){for(const m of ['url','file','text'])$(`.source-${m}`,form).hidden=select.value!==m;}select.addEventListener('change',source);source();}
+  const form=$('#modal-form',modal),select=form.elements.source;function source(event){for(const m of ['url','file','text'])$(`.source-${m}`,form).hidden=select.value!==m;if(event)motion.enter($(`.source-${select.value}`,form));}select.addEventListener('change',source);source();}
 function editRule(item=null){const editing=!!item;showModal(editing?'Изменить маршрут':'Новый маршрут','Для первого совпавшего правила используется указанный резолвер.',`<div class="field"><label for="rule-domain">Домен</label><input id="rule-domain" name="domain" value="${esc(item?.domain||'')}" placeholder="example.com" required><small>Шаблон *.example.com совпадает только с поддоменами.</small></div><label class="checkbox-label"><input name="subdomains" type="checkbox" ${item?.subdomains?'checked':''}> Включая поддомены</label><div class="field"><label for="rule-upstreams">Резолверы</label><textarea id="rule-upstreams" name="upstreams" required placeholder="1.1.1.1\nudp://8.8.8.8:53\ntcp://9.9.9.9:53\ntls://dns.google?bootstrap=8.8.8.8\nhttps://cloudflare-dns.com/dns-query\nquic://dns.adguard-dns.com">${esc((item?.upstreams||[]).join('\n'))}</textarea><small>До 6 адресов, каждый с новой строки. udp:// и tcp:// принимают IP; tls://, https:// и quic:// — IP или домен. Для bootstrap можно добавить ?bootstrap=1.1.1.1.</small></div><label class="checkbox-label"><input name="enabled" type="checkbox" ${!editing||item.enabled?'checked':''}> Правило включено</label>`,async f=>{const domain=f.elements.domain.value.trim(),upstreams=f.elements.upstreams.value.split(/\r?\n/).map(x=>asUpstream(x.trim())).filter(Boolean);if(!domain||!upstreams.length)throw new Error('Укажите домен и хотя бы один резолвер');if(upstreams.length>6)throw new Error('Можно указать не более 6 резолверов');const rule={id:item?.id||'',domain,subdomains:f.elements.subdomains.checked,upstreams,enabled:f.elements.enabled.checked};const rules=editing?state.dns.rules.map(x=>String(x.id)===String(item.id)?rule:x):[...(state.dns.rules||[]),rule];state.dns=await api('/dns/rules','PUT',{rules});renderDNS();toast(editing?'Маршрут сохранён':'Маршрут добавлен');},editing?'Сохранить':'Добавить');}
 
 let warpBusy = false;
@@ -242,13 +297,13 @@ async function refreshWarp(){
 async function changeWarp(enabled,accept){
   if(warpBusy)return;
   const card=$('#warp-card'),toggle=card.querySelector('sakuga-toggle');
-  warpVersion++;warpBusy=true;toggle.disabled=true;
+  warpVersion++;warpBusy=true;const unlock=lockSwitch(toggle);
   try{
     const data=await api('/warp','PUT',{enabled,accept});
     if(card.isConnected)displayWarp(data);
     toast(data.enabled?'WARP включён. Проверяем туннели…':'Выбран прямой выход');
   }catch(e){toggle.checked=warpInfo?.enabled??false;throw e;}
-  finally{warpBusy=false;toggle.disabled=false;refreshWarp();}
+  finally{warpBusy=false;unlock();refreshWarp();}
 }
 function renderSettings(){view.innerHTML=head('ИНФОРМАЦИЯ О СЕРВЕРЕ','Настройки','Параметры подключения и состояние панели.')+`<div class="settings-grid"><awg-speed></awg-speed><section class="card panel settings-card" id="warp-card"></section><section class="card panel settings-card"><div class="panel-head"><div><h2>Параметры сети</h2><p>Текущая конфигурация сервера</p></div>${icon('globe')}</div><div class="detail-list" id="network-settings"></div></section><section class="card panel settings-card"><div class="panel-head"><div><h2>Безопасность панели</h2><p>TLS и доступ к управлению</p></div>${icon('lock')}</div><div class="detail-list" id="tls-settings"></div></section><section class="card panel settings-card"><div class="panel-head"><div><h2>Управление сервером</h2><p>Применение настроек подключения</p></div>${icon('settings')}</div><div class="notice">Перезапуск может ненадолго прервать активные подключения.</div><div class="button-row" style="margin-top:16px"><button class="button secondary" data-action="restart">${icon('refresh')} Перезапустить AWG</button></div></section><section class="card panel settings-card"><div class="panel-head"><div><h2>О панели</h2><p>Состояние и версия</p></div><span class="server-badge"><span class="status-dot good"></span> AWG</span></div><div class="detail-list" id="about-settings"></div></section></div>`;mountWarp();updateSettings();}
 function updateSettings(){const s=state.status;if(!s||!$('#network-settings'))return;refreshWarp();const dns=Array.isArray(s.dns)?s.dns.join(', '):s.dns;$('#network-settings').innerHTML=`<div class="detail-row"><span>Адрес сервера</span><strong>${esc(s.host||'—')}</strong></div><div class="detail-row"><span>Порт</span><strong>${esc(s.port||'—')}</strong></div><div class="detail-row"><span>Подсеть</span><strong>${esc(s.subnet||'—')}</strong></div><div class="detail-row"><span>MTU</span><strong>${esc(s.mtu||'—')}</strong></div><div class="detail-row"><span>DNS</span><strong>${esc(dns||'—')}</strong></div>`;const https=location.protocol==='https:';$('#tls-settings').innerHTML=`<div class="detail-row"><span>Соединение с панелью</span><strong class="${https?'good-text':''}">${https?'HTTPS · защищено':'HTTP'}</strong></div><div class="detail-row"><span>Срок сертификата</span><strong>${when(s.expires)}</strong></div>`;$('#about-settings').innerHTML=`<div class="detail-row"><span>Версия</span><strong>${esc(s.version||'—')}</strong></div><div class="detail-row"><span>Время работы</span><strong>${duration(s.uptime)}</strong></div><div class="detail-row"><span>Статус</span><strong class="${s.healthy?'good-text':''}">${s.healthy?'Работает':'Недоступен'}</strong></div>`;}

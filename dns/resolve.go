@@ -12,15 +12,18 @@ import (
 )
 
 type result struct {
-	Filtered bool     `json:"filtered"`
-	Blocked  bool     `json:"blocked"`
-	List     string   `json:"list"`
-	Rule     string   `json:"rule"`
-	Upstream string   `json:"upstream"`
-	Answers  []string `json:"answers"`
-	Cached   bool     `json:"cached"`
-	MS       int64    `json:"ms"`
-	Rcode    string   `json:"rcode"`
+	// Filtered reports a block on the queried name. Blocked also includes
+	// indirect blocks on a CNAME returned by the default resolver.
+	Filtered     bool     `json:"filtered"`
+	Blocked      bool     `json:"blocked"`
+	BlockedCNAME string   `json:"blockedCname,omitempty"`
+	List         string   `json:"list"`
+	Rule         string   `json:"rule"`
+	Upstream     string   `json:"upstream"`
+	Answers      []string `json:"answers"`
+	Cached       bool     `json:"cached"`
+	MS           int64    `json:"ms"`
+	Rcode        string   `json:"rcode"`
 }
 
 func reply(q *dns.Msg, code int) *dns.Msg {
@@ -62,15 +65,22 @@ func (s *service) resolve(ctx context.Context, q *dns.Msg, ip netip.Addr, out *r
 		}
 	}
 	ip = ip.Unmap()
-	out.Filtered = state.cfg.Enabled && !(*s.exempt.Load())[ip]
-	if out.Filtered {
-		out.Blocked, out.List = state.match(host, question.Qtype, ip)
-		if out.Blocked {
+	// Preserve per-policy cache isolation even for clients whose requests
+	// match the same route. A route takes precedence for the whole answer.
+	filterEnabled := state.cfg.Enabled && !(*s.exempt.Load())[ip]
+	checkAliases := false
+	if route == "" && filterEnabled {
+		block, list := state.match(host, question.Qtype, ip)
+		if block {
+			out.Filtered, out.Blocked, out.List = true, true, list
 			return reply(q, dns.RcodeNameError)
 		}
+		// An explicit @@ exception also allows the answer's CNAME chain.
+		// Never report the exception's source as a blocking list.
+		checkAliases = list == ""
 	}
 
-	key, cacheable := makeKey(q, route, out.Filtered)
+	key, cacheable := makeKey(q, route, filterEnabled)
 	var answer *dns.Msg
 	if cacheable {
 		answer, out.Upstream = state.cache.get(key, q, time.Now())
@@ -96,12 +106,13 @@ func (s *service) resolve(ctx context.Context, q *dns.Msg, ip netip.Addr, out *r
 			return reply(q, dns.RcodeServerFailure)
 		}
 	}
-	if out.Filtered && out.List == "" {
+	if checkAliases {
 		for _, rr := range answer.Answer {
 			if alias, ok := rr.(*dns.CNAME); ok {
-				block, list := state.match(canonical(alias.Target), question.Qtype, ip)
+				target := canonical(alias.Target)
+				block, list := state.match(target, question.Qtype, ip)
 				if block {
-					out.Blocked, out.List = true, list
+					out.Blocked, out.BlockedCNAME, out.List = true, target, list
 					return reply(q, dns.RcodeNameError)
 				}
 			}

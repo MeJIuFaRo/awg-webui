@@ -57,8 +57,8 @@ class AWGSpeed extends HTMLElement{
     this.reduced=matchMedia('(prefers-reduced-motion: reduce)');this.spring=window.SakugaFX?.Spring?new window.SakugaFX.Spring(-124,260,18):null;this.setGauge(0,'Скорость пока не измерена',true);
   }
   disconnectedCallback(){this.runId++;this.abortReason='navigation';this.controller?.abort();this.controller=null;this.running=false;if(this.raf)cancelAnimationFrame(this.raf);this.raf=0;this.removeEventListener('click',this.onClick);this.ready=false;}
-  updateStatus(phase,message,error=false){this.phase.textContent=phase;this.message.textContent=message;this.message.classList.toggle('error',error);}
-  updateResult(name,value){const el=this.querySelector(`[data-speed-${name}]`);if(el)el.textContent=nfmt(value);}
+  updateStatus(phase,message,error=false){this.phase.textContent=phase;this.message.textContent=message;this.message.classList.toggle('error',error);window.AWGMotion?.result(error?this.message:this.phase,error);}
+  updateResult(name,value){const el=this.querySelector(`[data-speed-${name}]`);if(el){el.textContent=nfmt(value);if(Number.isFinite(value))window.AWGMotion?.result(el);}}
   setGauge(value,label,reset=false){
     const v=Math.max(0,Number(value)||0);if(reset)this.cap=100;while(v>this.cap&&this.cap<100000)this.cap*=2;
     this.querySelectorAll('[data-speed-tick]').forEach((el,i)=>{el.textContent=nfmt(this.cap*i/4);});

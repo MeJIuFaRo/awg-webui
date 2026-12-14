@@ -57,7 +57,7 @@ func TestControlAndPersistence(t *testing.T) {
 	request(t, h, "PUT", apiRoot+"/order", fmt.Sprintf(`{"ids":[%q,%q]}`, b, a), 200)
 	request(t, h, "PATCH", apiRoot+"/lists/"+a, `{"text":"<html>"}`, 400)
 	request(t, h, "PATCH", apiRoot+"/lists/"+a, `{"enabled":false}`, 200)
-	request(t, h, "PUT", apiRoot+"/rules", `{"rules":[{"domain":"*.EXAMPLE.","upstreams":["tcp://1.1.1.1"]}]}`, 200)
+	request(t, h, "PUT", apiRoot+"/rules", `{"rules":[{"domain":"*.ROUTE.EXAMPLE.","upstreams":["tcp://1.1.1.1"]}]}`, 200)
 	request(t, h, "PUT", apiRoot+"/rules", `{"rules":[{"domain":"example","upstreams":["file:///bad"]}]}`, 400)
 	request(t, h, "PUT", apiRoot+"/rules", `{}`, 400)
 	request(t, h, "PUT", "/exemptions", `{"ips":["10.1.1.1"]}`, 200)
@@ -67,7 +67,7 @@ func TestControlAndPersistence(t *testing.T) {
 	check := request(t, h, "POST", apiRoot+"/check", `{"ip":"10.1.1.2","domain":"A.Ads.Example.","type":"A"}`, 200)
 	var out result
 	if err := json.Unmarshal([]byte(check), &out); err != nil || !out.Blocked || !out.Filtered ||
-		out.List != "second" || out.Rcode != "NXDOMAIN" || out.Rule != "*.example" {
+		out.List != "second" || out.Rcode != "NXDOMAIN" || out.Rule != "" || out.Upstream != "" || out.BlockedCNAME != "" {
 		t.Fatalf("check: %s (%v)", check, err)
 	}
 

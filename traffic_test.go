@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -165,6 +166,8 @@ func TestTrafficAPI(t *testing.T) {
 		{"?since=" + strconv.FormatInt(points[0].Time, 10), points[1:]},
 		{"?since=" + strconv.FormatInt(now, 10), []trafficPoint{}},
 		{"?since=", nil}, {"?since=abc", nil}, {"?since=-1", nil}, {"?since=1&since=2", nil},
+		{"?minutes=", nil}, {"?minutes=720", nil}, {"?minutes=1440&since=0", nil},
+		{"?minutes=1440&minutes=43200", nil},
 	} {
 		r := httptest.NewRequest("GET", "/api/v1/traffic"+tc.query, nil)
 		w := httptest.NewRecorder()
@@ -177,10 +180,129 @@ func TestTrafficAPI(t *testing.T) {
 		}
 		var result struct {
 			Now    int64
+			StepMs int64
 			Points []trafficPoint
 		}
-		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Now < now || result.Now > time.Now().UnixMilli() || result.Points == nil || !slices.Equal(result.Points, tc.want) {
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.StepMs != 6000 || result.Now < now || result.Now > time.Now().UnixMilli() || result.Points == nil || !slices.Equal(result.Points, tc.want) {
 			t.Errorf("unexpected response for %q: %d %s", tc.query, w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestTrafficUpgrade(t *testing.T) {
+	h := &trafficHistory{path: filepath.Join(t.TempDir(), "history.db")}
+	defer h.close()
+	ctx := t.Context()
+	start := time.Now().Truncate(30 * time.Minute).Add(-time.Hour).UnixMilli()
+	db, err := sql.Open("sqlite3", h.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("CREATE TABLE traffic(time INTEGER PRIMARY KEY, rx REAL NOT NULL, tx REAL NOT NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []trafficPoint{{start + 6000, 3, 0}, {start + 12000, 9, 6}, {start + 60000, 0, 0}} {
+		if _, err := db.Exec("INSERT INTO traffic VALUES(?,?,?)", p.Time, p.RX, p.TX); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		got, err := h.summary(ctx, start+60000, 24*time.Hour, time.Minute)
+		want := []trafficPoint{{start + 12000, 6, 3}, {start + 60000, 0, 0}}
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("migrated minutes: %+v, %v", got, err)
+		}
+		h.close()
+	}
+	// Most minutes in this 10-minute bucket have no samples. Each real
+	// observation, including the idle one, contributes exactly once.
+	p := trafficPoint{start + 66000, 8, 2}
+	for range 2 {
+		if err := h.record(ctx, p.Time, &p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := h.summary(ctx, p.Time, 7*24*time.Hour, 10*time.Minute)
+	if err != nil || !slices.Equal(got, []trafficPoint{{p.Time, 5, 2}}) {
+		t.Fatalf("duplicate or unweighted samples: %+v, %v", got, err)
+	}
+	raw, err := h.points(ctx, p.Time, 0)
+	if err != nil || len(raw) != 4 {
+		t.Fatalf("raw history changed on upgrade: %+v, %v", raw, err)
+	}
+}
+
+func TestTrafficSummaryRetention(t *testing.T) {
+	h := &trafficHistory{path: filepath.Join(t.TempDir(), "history.db")}
+	defer h.close()
+	ctx := t.Context()
+	const month = 30 * 24 * time.Hour
+	now := time.Now().Truncate(30*time.Minute).UnixMilli() + 12000
+	cutoff := now - month.Milliseconds()
+	points := []trafficPoint{
+		{cutoff, 1, 2},
+		{cutoff + 30*60000, 3, 4},
+		{now - 3*60000, 0, 0},
+		{now, 9, 5},
+	}
+	for _, p := range points {
+		if err := h.record(ctx, p.Time, &p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.close()
+	got, err := h.summary(ctx, now, month, 30*time.Minute)
+	if err != nil || !slices.Equal(got, points[1:]) {
+		t.Fatalf("30-day boundary or gaps: %+v, %v", got, err)
+	}
+	got, err = h.summary(ctx, now, 24*time.Hour, time.Minute)
+	if err != nil || !slices.Equal(got, points[2:]) {
+		t.Fatalf("24-hour boundary or missing minutes: %+v, %v", got, err)
+	}
+	if err := h.record(ctx, now+30*60000, nil); err != nil {
+		t.Fatal(err)
+	}
+	db, err := h.open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM traffic_minutes").Scan(&count); err != nil || count != 2 {
+		t.Fatalf("expired minutes remain after outage: %d, %v", count, err)
+	}
+}
+
+func TestTrafficSummaryAPI(t *testing.T) {
+	h := &trafficHistory{path: filepath.Join(t.TempDir(), "history.db")}
+	defer h.close()
+	start := time.Now().Truncate(30 * time.Minute).Add(-time.Hour).UnixMilli()
+	first := trafficPoint{start + 6000, 2, 1}
+	second := trafficPoint{start + 66000, 4, 3}
+	for _, p := range []trafficPoint{first, second} {
+		if err := h.record(t.Context(), p.Time, &p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		minutes string
+		step    int64
+		want    []trafficPoint
+	}{
+		{"1440", 60000, []trafficPoint{first, second}},
+		{"10080", 600000, []trafficPoint{{second.Time, 3, 2}}},
+		{"43200", 1800000, []trafficPoint{{second.Time, 3, 2}}},
+	} {
+		w := httptest.NewRecorder()
+		h.handle(w, httptest.NewRequest("GET", "/api/v1/traffic?minutes="+tc.minutes, nil))
+		var result struct {
+			StepMs int64
+			Points []trafficPoint
+		}
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.StepMs != tc.step || !slices.Equal(result.Points, tc.want) {
+			t.Errorf("minutes=%s returned %d %s", tc.minutes, w.Code, w.Body.String())
 		}
 	}
 }

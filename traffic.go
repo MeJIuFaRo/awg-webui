@@ -16,6 +16,7 @@ import (
 const (
 	trafficInterval = 6 * time.Second
 	trafficWindow   = 12 * time.Hour
+	trafficArchive  = 30 * 24 * time.Hour
 )
 
 type trafficPoint struct {
@@ -119,7 +120,19 @@ func (h *trafficHistory) open() (*sql.DB, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec("CREATE TABLE IF NOT EXISTS traffic(time INTEGER PRIMARY KEY, rx REAL NOT NULL, tx REAL NOT NULL)"); err != nil {
+	// Backfill the existing 12-hour history in one atomic statement. A restart
+	// must never replace complete minutes with partially expired raw data.
+	if _, err := db.Exec(`
+		PRAGMA temp_store=MEMORY;
+		CREATE TABLE IF NOT EXISTS traffic(time INTEGER PRIMARY KEY, rx REAL NOT NULL, tx REAL NOT NULL);
+		CREATE TABLE IF NOT EXISTS traffic_minutes(
+			minute INTEGER PRIMARY KEY, time INTEGER NOT NULL,
+			rx_sum REAL NOT NULL, tx_sum REAL NOT NULL, samples INTEGER NOT NULL
+		);
+		INSERT INTO traffic_minutes(minute,time,rx_sum,tx_sum,samples)
+		SELECT time/60000, MAX(time), SUM(rx), SUM(tx), COUNT(*)
+		FROM traffic WHERE NOT EXISTS (SELECT 1 FROM traffic_minutes)
+		GROUP BY time/60000;`); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -149,8 +162,22 @@ func (h *trafficHistory) record(ctx context.Context, now int64, p *trafficPoint)
 	if _, err = tx.ExecContext(ctx, "DELETE FROM traffic WHERE time <= ? OR time > ?", now-trafficWindow.Milliseconds(), now); err != nil {
 		return err
 	}
+	// The minute key bounds the index scan. Use the actual last observation
+	// for expiration, including a partial minute at either edge.
+	if _, err = tx.ExecContext(ctx, `DELETE FROM traffic_minutes
+		WHERE (minute <= ?1/60000 AND time <= ?1) OR (minute >= ?2/60000 AND time > ?2)`,
+		now-trafficArchive.Milliseconds(), now); err != nil {
+		return err
+	}
 	if p != nil {
 		if _, err = tx.ExecContext(ctx, "INSERT OR REPLACE INTO traffic(time,rx,tx) VALUES(?,?,?)", p.Time, p.RX, p.TX); err != nil {
+			return err
+		}
+		// Recompute just this minute (normally ten rows). Replaying a write or
+		// restarting mid-minute cannot count the same timestamp twice.
+		if _, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO traffic_minutes(minute,time,rx_sum,tx_sum,samples)
+			SELECT ?1, MAX(time), SUM(rx), SUM(tx), COUNT(*)
+			FROM traffic WHERE time >= ?1*60000 AND time < (?1+1)*60000`, p.Time/60000); err != nil {
 			return err
 		}
 	}
@@ -188,12 +215,24 @@ func (h *trafficHistory) collect(ctx context.Context, client *http.Client) {
 }
 
 func (h *trafficHistory) points(ctx context.Context, now, since int64) ([]trafficPoint, error) {
+	start := max(now-trafficWindow.Milliseconds(), since)
+	return h.query(ctx, "SELECT time,rx,tx FROM traffic WHERE time > ? AND time <= ? ORDER BY time", start, now)
+}
+
+func (h *trafficHistory) summary(ctx context.Context, now int64, window, step time.Duration) ([]trafficPoint, error) {
+	// Weight by actual sample counts. Empty buckets stay absent and partial
+	// buckets end at the last observation, never at an invented future time.
+	return h.query(ctx, `SELECT MAX(time), SUM(rx_sum)/SUM(samples), SUM(tx_sum)/SUM(samples)
+		FROM traffic_minutes WHERE minute BETWEEN ?1/60000 AND ?2/60000 AND time > ?1 AND time <= ?2
+		GROUP BY minute/?3 ORDER BY minute/?3`, now-window.Milliseconds(), now, int64(step/time.Minute))
+}
+
+func (h *trafficHistory) query(ctx context.Context, query string, args ...any) ([]trafficPoint, error) {
 	db, err := h.open()
 	if err != nil {
 		return nil, err
 	}
-	start := max(now-trafficWindow.Milliseconds(), since)
-	rows, err := db.QueryContext(ctx, "SELECT time,rx,tx FROM traffic WHERE time > ? AND time <= ? ORDER BY time", start, now)
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -215,17 +254,36 @@ func (h *trafficHistory) handle(w http.ResponseWriter, r *http.Request) {
 	if err == nil && q.Has("since") {
 		since, err = strconv.ParseInt(q.Get("since"), 10, 64)
 	}
-	if err != nil || since < 0 || len(q["since"]) > 1 {
+	if err != nil || since < 0 || len(q["since"]) > 1 || len(q["minutes"]) > 1 || (q.Has("since") && q.Has("minutes")) {
 		failure(w, 400, "Некорректное время начала выборки")
 		return
+	}
+	window, step := trafficWindow, trafficInterval
+	if q.Has("minutes") {
+		switch q.Get("minutes") {
+		case "1440":
+			window, step = 24*time.Hour, time.Minute
+		case "10080":
+			window, step = 7*24*time.Hour, 10*time.Minute
+		case "43200":
+			window, step = trafficArchive, 30*time.Minute
+		default:
+			failure(w, 400, "Некорректный период истории трафика")
+			return
+		}
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	now := time.Now().UnixMilli()
-	points, err := h.points(ctx, now, since)
+	var points []trafficPoint
+	if q.Has("minutes") {
+		points, err = h.summary(ctx, now, window, step)
+	} else {
+		points, err = h.points(ctx, now, since)
+	}
 	if err != nil {
 		failure(w, 503, "История трафика временно недоступна")
 		return
 	}
-	respond(w, 200, object{"now": now, "points": points})
+	respond(w, 200, object{"now": now, "stepMs": step.Milliseconds(), "points": points})
 }
