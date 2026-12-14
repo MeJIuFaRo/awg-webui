@@ -113,7 +113,7 @@
   // shadow buttons participate. The vendor button and toggle own their hits.
   function control(e) {
     const path=e.composedPath();
-    if (path.some(n=>n.matches?.('sakuga-toggle,sakuga-button,sakuga-stepper,sakuga-hold-button,sakuga-dial,sakuga-tabs,sakuga-dropzone,sakuga-tooltip,sakuga-checkbox,sakuga-input,sakuga-slider,sakuga-accordion'))) return;
+    if (path.some(n=>n.matches?.('sakuga-toggle,sakuga-button,sakuga-stepper,sakuga-hold-button,sakuga-dial,sakuga-tabs,sakuga-dropzone,sakuga-tooltip,sakuga-checkbox,sakuga-input,sakuga-slider,sakuga-accordion,sakuga-copy,.peer-menu-trigger'))) return;
     const el=path.find(n=>n.matches?.('button,a[href]'));
     if (!el || el.disabled || el.matches('.handle,.profile-qr-action')) return;
     return el;
@@ -187,7 +187,7 @@
       const icon=el.querySelector('svg')||el;
       spring(icon,x=>{icon.style.rotate=(-135*x)+'deg';},{k:270,damping:20});
       accent(el);
-    } else if (action==='copy-profile'||action==='download-profile'||el.type==='submit') {
+    } else if (action==='download-profile'||el.type==='submit') {
       const p=fx.at(el,.15,1);
       fx.puff(p.x,p.y,{n:4,size:7,vx:-18,vy:13,life:.43});
       accent(el);

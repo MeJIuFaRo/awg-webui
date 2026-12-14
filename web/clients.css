@@ -1,4 +1,5 @@
 /* Client index. Keep the two liquid surfaces attached to the existing theme. */
+.view:has(.peer-stats) .page-head sakuga-button {overflow-clip-margin:16px}
 .peer-stats {grid-template-columns:repeat(3,minmax(0,1fr))}
 .peer-stats small {display:block;text-transform:uppercase;letter-spacing:.07em;font-weight:650;overflow-wrap:anywhere}
 #peers-online {color:var(--green)}
@@ -13,13 +14,45 @@ sakuga-pull-refresh {
 .peer-toolbar .search-wrap {min-width:0;max-width:380px}
 .peer-toolbar .search-wrap input {background:var(--surface-alt);min-width:0}
 #client-found {flex:none;white-space:nowrap;letter-spacing:.04em}
+.peer-row {
+  display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;
+  padding-right:14px;border-top:1px solid var(--line);
+}
+.peer-row:last-child {border-radius:0 0 15px 15px}
+.peer-row:has(.peer-link:hover,.peer-link:focus-visible,.peer-menu-trigger[aria-expanded=true]) {background:var(--surface-alt)}
 .peer-link {
   display:grid;grid-template-columns:auto minmax(0,1fr) minmax(100px,.55fr) minmax(200px,.8fr) 18px;
-  padding:15px 20px;align-items:center;gap:13px;border-top:1px solid var(--line);font-size:13px;
+  padding:15px 14px 15px 20px;align-items:center;gap:13px;font-size:13px;
 }
-.peer-link:last-child {border-radius:0 0 15px 15px}
-.peer-link:hover,.peer-link:focus-visible {background:var(--surface-alt)}
 .peer-link:focus-visible {outline-offset:-3px}
+.peer-menu-trigger {
+  width:40px;height:40px;display:grid;place-items:center;touch-action:manipulation;
+  color:var(--muted);background:transparent;border:1px solid transparent;border-radius:11px;
+}
+.peer-menu-trigger:is(:hover,:focus-visible,[aria-expanded=true]) {
+  background:var(--purple-soft);color:var(--purple);
+}
+.peer-menu-trigger svg {stroke-width:2.5}
+#peer-menu .peer-menu-title,#peer-menu .button {
+  display:flex;align-items:center;width:100%;min-height:42px;padding:8px 11px;gap:11px;
+  justify-content:flex-start;background:none;border:0;border-radius:9px;
+  font-size:13px;text-align:left;color:var(--ink);overflow-wrap:anywhere;
+}
+#peer-menu .peer-menu-title {margin-bottom:4px;padding-block:10px;background:var(--surface-alt)}
+#peer-menu .peer-name {flex:1}
+#peer-menu .peer-name strong {white-space:normal;overflow-wrap:anywhere}
+#peer-menu svg {width:17px;height:17px;flex:none;color:var(--purple)}
+#peer-menu .remove-peer,#peer-menu .remove-peer svg {color:var(--red)}
+#peer-menu :is(.button,.peer-menu-title):is(:hover,:focus-visible) {
+  background:var(--purple-soft);outline-offset:-2px;
+}
+#peer-menu .remove-peer:is(:hover,:focus-visible) {background:color-mix(in srgb,var(--red) 12%,var(--surface))}
+.peer-menu-switches {
+  display:grid;border-block:1px solid var(--line);padding:4px 11px;margin:4px 0;
+}
+.peer-menu-switches .toggle-group {justify-content:space-between;gap:8px;padding:7px 0}
+.peer-menu-switches .peer-setting {display:grid;gap:2px;min-width:0}
+.peer-menu-switches .peer-setting b {font-size:10px}
 .peer-link>.avatar {width:39px;height:39px;border-radius:12px}
 .peer-name {display:grid;min-width:0;gap:5px}
 .peer-name strong,.peer-name small {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -83,6 +116,7 @@ sakuga-pull-refresh {
   .peer-volume {grid-row:2;grid-column:2/4;display:flex;gap:18px;font-size:11px}
 }
 @container awg-ui (max-width:650px) {
+  .view:has(.peer-stats) .page-head sakuga-button {overflow-clip-margin:12px}
   .peer-layout {grid-template-columns:minmax(0,1fr);gap:12px}
   .peer-network {grid-template-columns:1fr 1fr;gap:14px 0;padding:16px 0;margin-bottom:12px}
   .peer-network>div {padding:0 14px}
@@ -99,22 +133,35 @@ sakuga-pull-refresh {
   .peer-toolbar {padding:7px 10px}
   .peer-network.long-endpoint {grid-template-columns:1fr}
   .peer-network.long-endpoint>div+div {border:0;border-top:1px solid var(--line);padding-top:12px}
-  .peer-link {padding:13px 10px;gap:6px 8px}
+  .peer-row {padding-right:5px}
+  .peer-link {grid-template-columns:auto minmax(0,1fr) auto;padding:13px 6px 13px 10px;gap:6px 8px}
+  .peer-link>svg {display:none}
+  .peer-menu-trigger {width:44px;height:44px}
   .peer-badge {font-size:9px;padding:5px 8px}
   .peer-link>.avatar {width:32px;height:32px;font-size:11px}
-  .peer-actions .button {font-size:11px;padding:0 12px;flex:1 1 auto}
+  .peer-actions {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
+  .peer-actions .button {font-size:11px;padding:0 8px;gap:6px;min-width:0}
   .peer-actions .remove-peer {margin-left:0}
 }
 @container awg-ui (max-width:390px) {
   .peer-stats {gap:6px;margin-bottom:16px}
   .peer-stats .compact-metric {padding:12px 8px}
   .peer-stats small {font-size:9px;letter-spacing:0;text-transform:none}
-  .peer-link {grid-template-columns:32px minmax(0,1fr) auto 12px}
+  .peer-link {grid-template-columns:32px minmax(0,1fr) auto}
   .peer-name strong {font-size:12px}
   .peer-volume {font-size:10px;gap:12px}
   .peer-toolbar {gap:7px}
   .peer-toolbar input {font-size:11px;padding-right:3px}
   .peer-controls,.peer-layout .traffic-panel {padding:14px}
-  .peer-head .button {width:100%}
   .peer-layout .chart-legend strong {white-space:normal}
+}
+@container awg-ui (max-width:349px) {
+  .peer-actions {grid-template-columns:minmax(0,1fr)}
+}
+@container awg-ui (max-width:305px) {
+  .peer-link {grid-template-columns:minmax(0,1fr) auto;gap:5px}
+  .peer-link>.avatar {display:none}
+  .peer-volume {grid-column:1/-1;flex-wrap:wrap;gap:4px 8px}
+  .peer-menu-switches {padding-inline:6px}
+  #peer-menu .peer-menu-title {padding-inline:6px;gap:6px}
 }

@@ -32,6 +32,10 @@ class SakugaAccordion extends fx.Base {
     .spin-arc path.arc { fill: none; stroke: var(--sk-acc); stroke-width: 4.4; stroke-linecap: round; }
     .spin-arc polygon { fill: var(--sk-acc); }
     .body { position: relative; z-index: 2; overflow: hidden; height: 0; }
+    svg.rim { z-index: 3; }
+    @media (prefers-reduced-motion: no-preference) {
+      .body { clip-path: url(#sk-acc-body-clip); }
+    }
     .rows { border-top: 2.4px solid var(--sk-ink); transition: opacity .08s; }
     .card.whip .rows { opacity: 0; }
     .row { display: flex; align-items: center; justify-content: space-between; padding: 11px 16px; font: 700 13.5px/1.2 -apple-system, "Segoe UI", system-ui, sans-serif; color: var(--sk-ink); border-bottom: 1.8px solid rgba(29,26,74,.18); opacity: 0; transform: translateX(-14px); transition: opacity .10s, transform .16s cubic-bezier(.22,1.28,.36,1); }
@@ -48,13 +52,18 @@ class SakugaAccordion extends fx.Base {
     return `<div class="shell">
       <div class="card" part="card">
         <svg class="frame" aria-hidden="true">
-          <defs><clipPath id="sk-acc-clip"><path class="clip-p" d=""/></clipPath></defs>
+          <defs>
+            <clipPath id="sk-acc-clip"><path class="clip-p" d=""/></clipPath>
+            <clipPath id="sk-acc-body-clip" clipPathUnits="objectBoundingBox"><path class="body-clip"/></clipPath>
+          </defs>
           <path class="sh" d=""/>
           <path class="bg" d=""/>
           <path class="hdr-fill" d="" clip-path="url(#sk-acc-clip)"/>
           <path class="fold" d="" clip-path="url(#sk-acc-clip)"/>
-          <path class="out" d="" fill="none" stroke="var(--sk-ink)" stroke-width="3.2" stroke-linejoin="round"/>
           <path class="seam-crack" d=""/>
+        </svg>
+        <svg class="frame rim" part="frame" preserveAspectRatio="none" aria-hidden="true">
+          <path class="out" d="" fill="none" stroke="var(--sk-ink)" stroke-width="3.2" stroke-linejoin="round"/>
         </svg>
         <button class="hdr" part="header" type="button" aria-expanded="false">
           <span class="hdr-txt">${heading}</span>
@@ -85,6 +94,8 @@ class SakugaAccordion extends fx.Base {
     this.chev = this.$('.chev');
     this.spinArc = this.$('.spin-arc');
     this.frameSvg = this.$('svg.frame');
+    this.rimSvg = this.$('svg.rim');
+    this.bodyClip = this.$('.body-clip');
     this.shP = this.$('.sh');
     this.bgP = this.$('.bg');
     this.hdrFillP = this.$('.hdr-fill');
@@ -281,13 +292,21 @@ class SakugaAccordion extends fx.Base {
 
   drawBox(totalH, cape, crack) {
     const w = 256, r = 14;
-    this.frameSvg.setAttribute('viewBox', `-34 -34 ${w + 68} ${Math.round(totalH) + 68}`);
+    const box = `-34 -34 ${w + 68} ${totalH + 68}`;
+    this.frameSvg.setAttribute('viewBox', box);
+    this.rimSvg.setAttribute('viewBox', box);
     const mainD = this.boxPath(0, 0, w, totalH, r, cape, crack);
     const shD = this.boxPath(5.5, 6.5, w, totalH, r, cape, crack);
     this.shP.setAttribute('d', shD);
     this.bgP.setAttribute('d', mainD);
     this.clipP.setAttribute('d', mainD);
     this.outP.setAttribute('d', mainD);
+    // Clip the clickable rows to the same moving silhouette under the rim.
+    // Their coordinate system begins below the 48px header.
+    if (totalH > 48) {
+      this.bodyClip.setAttribute('d', mainD);
+      this.bodyClip.setAttribute('transform', `scale(${1/w} ${1/(totalH-48)}) translate(0 -48)`);
+    }
 
     // Header lavender fill curving gently with the cape flap!
     const cp = clamp(cape, 0, 1.5) * clamp((totalH - 48) / 85);

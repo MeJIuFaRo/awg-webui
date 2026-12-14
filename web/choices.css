@@ -53,7 +53,7 @@ sakuga-accordion::part(header):focus-visible, sakuga-accordion::part(option):foc
 @media (prefers-reduced-motion:reduce) {
   sakuga-accordion::part(frame), sakuga-accordion::part(spin-arc) {display:none}
   sakuga-accordion::part(card) {
-    transform:none!important; border:1.5px solid var(--sk-btn-line); border-radius:11px;
+    transform:none!important; border:1.5px solid var(--sk-btn-line); border-radius:11px; overflow:clip;
     background:var(--sk-card); box-shadow:2px 3px 0 var(--sk-soft);
   }
   sakuga-accordion::part(body) {height:0!important}
