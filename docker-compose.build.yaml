@@ -1,4 +1,8 @@
 services:
+  edge:
+    image: awg-webui/edge:local
+    build: {context: ., target: edge}
+    pull_policy: build
   init:
     image: awg-webui/web:local
     build: {context: ., target: web}

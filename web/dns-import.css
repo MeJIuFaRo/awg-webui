@@ -1,0 +1,60 @@
+.dns-import-source,.source-file,.source-url,.source-text{min-width:0}
+.dns-import-source{position:relative;z-index:1;container-type:inline-size}
+.dns-import-choice{display:grid;grid-template-columns:minmax(0,1fr) 36px;align-items:center;gap:12px}
+.dns-import-choice select{min-width:0}
+.dns-import-choice sakuga-tooltip{margin:0;font-family:var(--font-body)}
+.dns-import-choice sakuga-tooltip::part(button){
+  width:34px;height:34px;border-width:1.5px;
+  font:900 18px/1 var(--font-heading);box-shadow:2px 3px 0 var(--sk-soft)
+}
+.dns-import-choice sakuga-tooltip::part(button):hover{background:var(--purple-soft)}
+.dns-import-choice sakuga-tooltip::part(tip){
+  left:auto;right:2px;bottom:calc(100% + 13px);translate:none;
+  min-width:0;width:min(264px,100cqi - 4px);max-width:none;
+  padding:10px 12px;border-width:1.5px;box-shadow:3px 4px 0 var(--sk-soft);
+  font:550 12px/1.55 var(--font-body);font-variant-numeric:tabular-nums;
+  text-align:left;white-space:pre-line;overflow-wrap:anywhere;transform-origin:calc(100% - 17px) 115%
+}
+.dns-import-choice sakuga-tooltip::part(tip)::before,
+.dns-import-choice sakuga-tooltip::part(tip)::after{left:calc(100% - 17px)}
+.dns-import-choice sakuga-tooltip[data-below]::part(tip){
+  bottom:auto;top:calc(100% + 13px);transform-origin:calc(100% - 17px) -15%
+}
+.dns-import-choice sakuga-tooltip[data-below]::part(tip)::before{top:auto;bottom:calc(100% - 4.5px);rotate:180deg}
+.dns-import-choice sakuga-tooltip[data-below]::part(tip)::after{top:auto;bottom:100%;rotate:180deg}
+
+/* Bound the vendor's oversized back canvas without clipping its focus ring. */
+.source-file{justify-items:center;gap:14px;padding-top:4px}
+.source-file small{text-align:center}
+.source-file sakuga-dropzone{
+  display:block;width:min(216px,100%);min-width:0;overflow:clip;overflow-clip-margin:12px;
+  font-family:var(--font-body);--sk-dim:color-mix(in srgb,var(--muted),var(--ink) 35%)
+}
+.source-file sakuga-dropzone::part(zone){width:100%;height:auto;aspect-ratio:216/176}
+.source-file sakuga-dropzone::part(lbl){font:800 16px/1.2 var(--font-heading)}
+.source-file sakuga-dropzone::part(sub){font:500 11px/1.3 var(--font-body);text-align:center}
+.source-file sakuga-dropzone::part(fname){font:700 13px/1.3 var(--font-body);max-width:100%}
+.source-file sakuga-dropzone::part(uploaded){max-width:80%}
+.source-file sakuga-dropzone::part(reset){font:750 12px/1.25 var(--font-heading);min-height:26px}
+.source-file sakuga-dropzone::part(impact-doc){font-family:var(--font-body)}
+#modal-form:has(.dns-import-source){grid-template-columns:minmax(0,1fr)}
+#modal-form:has(.dns-import-source) .form-error{overflow-wrap:anywhere}
+#modal-form:has(.dns-import-source) .form-error:empty{display:none}
+#modal-form:has(.dns-import-source) .form-actions{margin-top:5px;flex-wrap:wrap}
+@container awg-ui (min-width:460px){
+  .source-file sakuga-dropzone{overflow-clip-margin:65px}
+}
+@container awg-ui (max-width:290px){
+  .dns-import-choice sakuga-tooltip::part(tip){padding:8px;font-size:10px}
+  #modal-form:has(.dns-import-source) .form-actions .button{padding:0 7px}
+}
+@media(prefers-reduced-motion:reduce){
+  .dns-import-choice sakuga-tooltip::part(tip){transform:none!important;visibility:hidden}
+  .dns-import-choice sakuga-tooltip[data-open]::part(tip){visibility:visible}
+  .source-file sakuga-dropzone::part(zone),
+  .source-file sakuga-dropzone::part(chk),
+  .dns-import-choice sakuga-tooltip::part(button){transform:none!important}
+  .source-file sakuga-dropzone[data-selected]::part(impact-doc),
+  .source-file sakuga-dropzone[data-selected]::part(idle-copy){display:none}
+  .source-file sakuga-dropzone[data-selected]::part(uploaded){display:flex}
+}

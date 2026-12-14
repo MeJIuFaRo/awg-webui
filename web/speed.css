@@ -7,24 +7,24 @@ awg-speed .speed-eyebrow{margin-bottom:8px;color:var(--speed-accent);font-size:9
 awg-speed .speed-heading-icon{display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:10px;background:var(--speed-soft);color:var(--speed-accent);font-size:18px;font-weight:750}
 awg-speed .speed-main{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(125px,.8fr);align-items:center;gap:14px;margin-top:12px}
 awg-speed .speed-visual{min-width:0;display:flex;flex-direction:column;align-items:center;text-align:center}
-awg-speed .speed-gauge{width:min(235px,100%);line-height:0}
-awg-speed .speed-gauge svg{display:block;width:100%;height:auto;overflow:visible}
-awg-speed .speed-dial-shadow{fill:none;stroke:var(--speed-soft);stroke-width:15;stroke-linecap:round}
-awg-speed .speed-dial-track{fill:none;stroke:var(--speed-line);stroke-width:8;stroke-linecap:round}
-awg-speed .speed-dial-progress{fill:none;stroke:var(--speed-accent);stroke-width:8;stroke-linecap:round}
-awg-speed .speed-dial-ticks line{stroke:var(--speed-ink);stroke-linecap:round}
-awg-speed .speed-dial-ticks .major{stroke-width:2.4}awg-speed .speed-dial-ticks .minor{stroke-width:1.25;opacity:.65}
-awg-speed .speed-dial-labels{fill:var(--speed-muted);font:700 8px/1 var(--font-body);stroke:none}
-awg-speed .speed-dial-needle{fill:var(--speed-accent);stroke:var(--speed-ink);stroke-width:1.2;stroke-linejoin:round}
-awg-speed .speed-dial-hub{fill:var(--speed-ink)}awg-speed .speed-dial-center{fill:#f091bb}
-awg-speed .speed-reading{display:flex;align-items:baseline;justify-content:center;gap:5px;margin-top:-3px;color:var(--speed-accent);font-variant-numeric:tabular-nums}
+awg-speed .speed-gauge{width:min(176px,100%);line-height:0;overflow:clip;overflow-clip-margin:36px}
+awg-speed sakuga-dial{display:block;width:100%;pointer-events:none;--sk-card:var(--surface);font-family:var(--font-body)}
+awg-speed sakuga-dial::part(gauge){width:100%;height:auto;aspect-ratio:176/148;line-height:0;touch-action:auto}
+awg-speed .speed-range{display:flex;justify-content:space-between;margin-top:-6px;color:var(--speed-muted);font:700 10px/1.2 var(--font-body);font-variant-numeric:tabular-nums}
+awg-speed .speed-range span{width:30%}
+awg-speed .speed-reading{display:flex;align-items:baseline;justify-content:center;gap:5px;margin-top:3px;color:var(--speed-accent);font-variant-numeric:tabular-nums}
 awg-speed .speed-reading strong{font-size:30px;line-height:1;font-weight:800;letter-spacing:-1px}
 awg-speed .speed-reading span{font-size:11px;font-weight:750}
 awg-speed .speed-phase{display:block;margin-top:7px;color:var(--speed-muted);font-size:10px;line-height:1.4}
-awg-speed .speed-results{min-width:0;display:grid;gap:8px}
+/* The cloud and completion check are drawn on the shared Sakuga canvas above the bar. */
+awg-speed sakuga-progress{grid-column:1/-1;justify-self:center;--sk-progress-width:min(280px,100%);--sk-fill:var(--speed-accent);overflow:clip;overflow-clip-margin:12px;font-family:var(--font-body)}
+awg-speed sakuga-progress::part(progress){padding:86px 0 5px}
+awg-speed sakuga-progress::part(bar){height:24px;border-width:2px}
+awg-speed sakuga-progress::part(label){margin:46px auto 0;padding:2px 9px;border-width:2px;box-shadow:3px 3px 0 var(--sk-fill);font:800 13px/1.2 var(--font-body);font-variant-numeric:tabular-nums}
+awg-speed .speed-results{grid-area:1/2;min-width:0;display:grid;gap:8px}
 awg-speed .speed-result{min-width:0;display:flex;align-items:center;gap:9px;padding:10px 9px;border:1px solid var(--speed-line);border-radius:10px;background:var(--surface-alt,#faf9f7)}
 awg-speed .speed-result-icon{display:grid;place-items:center;flex:none;width:27px;height:27px;border-radius:8px;background:var(--speed-soft);color:var(--speed-accent);font-size:15px;font-weight:800}
-awg-speed .speed-result-icon.up{background:#f9eaf2;color:#c86d9b}
+awg-speed .speed-result-icon.up{background:color-mix(in srgb,var(--sk-acc) 15%,var(--surface));color:var(--sk-acc)}
 awg-speed .speed-result>div{min-width:0}awg-speed .speed-result small{display:block;color:var(--speed-muted);font-size:10px;line-height:1.2}
 awg-speed .speed-result strong{display:inline-block;margin-top:4px;color:var(--speed-ink);font-size:16px;line-height:1.15;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 awg-speed .speed-result em{display:block;margin-top:2px;color:var(--speed-muted);font-size:9px;font-style:normal;line-height:1.2}
@@ -36,6 +36,11 @@ awg-speed .speed-start::part(button){padding:12px 15px;border:1px solid var(--sp
 awg-speed .speed-cancel{min-height:38px;padding:0 12px;font-size:11px}
 awg-speed .speed-message{min-height:1.4em;margin:10px 0 0;color:var(--speed-muted);font-size:10px;line-height:1.45;overflow-wrap:anywhere}
 awg-speed .speed-message.error{color:var(--red,#cb6469)}
-@container (max-width:390px){awg-speed .speed-main{grid-template-columns:1fr;gap:12px}awg-speed .speed-gauge{width:min(205px,100%)}awg-speed .speed-results{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}awg-speed .speed-result{display:block;padding:9px 7px}awg-speed .speed-result-icon{margin-bottom:7px}awg-speed .speed-result strong{font-size:14px}awg-speed .speed-bottom{align-items:flex-start;flex-direction:column}awg-speed .speed-actions{width:100%}awg-speed .speed-start,awg-speed .speed-cancel{width:100%}awg-speed .speed-start::part(button){width:100%;justify-content:center}}
+@container (max-width:390px){awg-speed .speed-main{grid-template-columns:1fr;gap:12px}awg-speed .speed-results{grid-area:auto;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}awg-speed .speed-result{display:block;padding:9px 7px}awg-speed .speed-result-icon{margin-bottom:7px}awg-speed .speed-result strong{font-size:14px}awg-speed .speed-bottom{align-items:flex-start;flex-direction:column}awg-speed .speed-actions{width:100%}awg-speed .speed-start,awg-speed .speed-cancel{width:100%}awg-speed .speed-start::part(button){width:100%;justify-content:center}}
 @container (max-width:245px){awg-speed .speed-results{grid-template-columns:1fr}awg-speed .speed-result{display:flex}awg-speed .speed-result-icon{margin:0}}
-@media(prefers-reduced-motion:reduce){awg-speed *{animation:none!important;transition:none!important}}
+@media(prefers-reduced-motion:reduce){
+  awg-speed *{animation:none!important;transition:none!important}
+  awg-speed sakuga-dial,awg-speed .speed-range{display:none}
+  awg-speed sakuga-progress::part(progress){padding-top:0}
+  awg-speed sakuga-progress::part(label){margin-top:8px;transform:none!important}
+}

@@ -161,7 +161,8 @@ func TestTLS(t *testing.T) {
 	}
 }
 func TestAccess(t *testing.T) {
-	s := webServer{sessions: map[string]time.Time{"expired": time.Unix(1, 0)}, rates: map[string]rate{}}
+	s := newWebServer(t.TempDir())
+	s.sessions["expired"] = webSession{expires: time.Unix(1, 0)}
 	h := s.handler()
 	for _, tc := range []struct {
 		method, path string

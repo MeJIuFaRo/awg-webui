@@ -19,7 +19,7 @@ jobs:
           for dir in . dns; do
             (cd "$dir" && go mod verify && go vet ./... && go test -count=1 ./...)
           done
-          test -z "$(gofmt -l *.go dns/*.go)"
+          test -z "$(gofmt -l *.go edge/*.go dns/*.go)"
           for f in scripts/*.sh; do sh -n "$f"; done
           python3 -B -m unittest discover -s warp -p 'test_*.py'
           for f in web/*.js web/vendor/*.js; do node --check "$f"; done

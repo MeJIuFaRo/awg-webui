@@ -11,13 +11,23 @@
   <link rel="stylesheet" href="./style.css">
   <link rel="stylesheet" href="./speed.css">
   <link rel="stylesheet" href="./clients.css">
+  <link rel="stylesheet" href="./dns-import.css">
   <script defer src="./vendor/toggle.js"></script>
   <script defer src="./vendor/button.js"></script>
   <script defer src="./vendor/sortable.js"></script>
   <script defer src="./vendor/pull-refresh.js"></script>
+  <script defer src="./vendor/stepper.js"></script>
+  <script defer src="./vendor/hold-button.js"></script>
+  <script defer src="./vendor/dial.js"></script>
+  <script defer src="./vendor/progress.js"></script>
+  <script defer src="./vendor/tabs.js"></script>
+  <script defer src="./vendor/toast.js"></script>
+  <script defer src="./vendor/dropzone.js"></script>
+  <script defer src="./vendor/tooltip.js"></script>
   <script defer src="./motion.js"></script>
   <script defer src="./speed.js"></script>
   <script defer src="./traffic.js"></script>
+  <script defer src="./dns-import.js"></script>
   <script defer src="./app.js"></script>
 </head>
 <body>
@@ -58,11 +68,11 @@
       <nav class="navigation" aria-label="Основное меню">
         <a href="#overview" data-nav="overview"><svg><use href="#i-grid"/></svg><span>Обзор</span><span class="nav-index">01</span></a>
         <a href="#clients" data-nav="clients"><svg><use href="#i-users"/></svg><span>Клиенты</span><span class="nav-count" id="nav-count">0</span></a>
-        <a href="#dns" data-nav="dns"><svg><use href="#i-shield"/></svg><span>DNS-фильтр</span></a>
+        <a href="#dns" data-nav="dns" hidden><svg><use href="#i-shield"/></svg><span>DNS-фильтр</span></a>
         <a href="#settings" data-nav="settings"><svg><use href="#i-settings"/></svg><span>Настройки</span></a>
       </nav>
       <div class="sidebar-bottom">
-        <div class="sidebar-note"><span class="note-icon"><svg><use href="#i-shield"/></svg></span><div><strong>Всё под контролем</strong><small>Ваш приватный доступ</small></div></div>
+        <div class="sidebar-note"><span class="note-icon"><svg aria-hidden="true"><use href="#i-shield"/></svg></span><div><strong id="session-name"></strong><small id="session-role"></small></div></div>
         <button class="sidebar-action" id="logout"><svg><use href="#i-exit"/></svg> Выйти из панели</button>
       </div>
     </aside>
@@ -84,9 +94,9 @@
       <main id="view" class="view" tabindex="-1"></main>
       <footer class="workspace-footer"><span>AWG <b>·</b> PRIVATE NETWORK</span><span>СОЗДАНО ДЛЯ СПОКОЙСТВИЯ <b>✳</b></span></footer>
     </section>
-    <nav class="mobile-nav" aria-label="Основное меню"><a href="#overview" data-nav="overview"><svg><use href="#i-grid"/></svg><span>Обзор</span></a><a href="#clients" data-nav="clients"><svg><use href="#i-users"/></svg><span>Клиенты</span></a><a href="#dns" data-nav="dns"><svg><use href="#i-shield"/></svg><span>DNS</span></a><a href="#settings" data-nav="settings"><svg><use href="#i-settings"/></svg><span>Настройки</span></a></nav>
+    <nav class="mobile-nav" aria-label="Основное меню"><a href="#overview" data-nav="overview"><svg><use href="#i-grid"/></svg><span>Обзор</span></a><a href="#clients" data-nav="clients"><svg><use href="#i-users"/></svg><span>Клиенты</span></a><a href="#dns" data-nav="dns" hidden><svg><use href="#i-shield"/></svg><span>DNS</span></a><a href="#settings" data-nav="settings"><svg><use href="#i-settings"/></svg><span>Настройки</span></a></nav>
   </div>
-  <dialog id="modal" class="modal"></dialog>
+  <dialog id="modal" class="modal" aria-labelledby="modal-title"></dialog>
   <div id="toasts" class="toasts" aria-live="polite"></div>
   </div>
   <canvas class="sakuga-fx" aria-hidden="true"></canvas>

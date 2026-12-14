@@ -109,7 +109,7 @@
   // shadow buttons participate. The vendor button and toggle own their hits.
   function control(e) {
     const path=e.composedPath();
-    if (path.some(n=>n.localName==='sakuga-toggle'||n.localName==='sakuga-button')) return;
+    if (path.some(n=>n.matches?.('sakuga-toggle,sakuga-button,sakuga-stepper,sakuga-hold-button,sakuga-dial,sakuga-tabs,sakuga-dropzone,sakuga-tooltip'))) return;
     const el=path.find(n=>n.matches?.('button,a[href]'));
     if (!el || el.disabled || el.matches('.handle,.profile-qr-action')) return;
     return el;
@@ -170,7 +170,7 @@
     const el=control(e);
     if (!el) return;
     if (dialog.contains(el)) {lift(canvas,true);protectQR();}
-    const group=el.closest('.navigation,.mobile-nav,.periods,.tabs-line,.dns-tabs');
+    const group=el.closest('.navigation,.mobile-nav,.periods,.tabs-line');
     const action=el.dataset.action;
     const critical=el.matches('.danger,[data-action="delete-client"],[data-action="delete"]');
     spring(el,x=>{

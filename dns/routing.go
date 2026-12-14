@@ -17,6 +17,8 @@ import (
 	"github.com/miekg/dns"
 )
 
+const maxRoutes = 256
+
 type rule struct {
 	ID         string   `json:"id"`
 	Domain     string   `json:"domain"`
@@ -131,8 +133,8 @@ func (r *router) close() {
 }
 
 func newRouter(bootstrap string, rules []rule) (*router, error) {
-	if len(rules) > 256 {
-		return nil, errors.New("допустимо до 256 правил DNS")
+	if len(rules) > maxRoutes {
+		return nil, fmt.Errorf("допустимо до %d правил DNS", maxRoutes)
 	}
 	r := &router{
 		fallback: "tcp://" + net.JoinHostPort(bootstrap, "53"),

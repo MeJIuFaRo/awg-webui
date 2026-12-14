@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -36,6 +37,8 @@ func decode(w http.ResponseWriter, r *http.Request, dst any) error {
 	limit := int64(1 << 20)
 	if strings.HasPrefix(r.URL.Path, apiRoot+"/lists") {
 		limit = 40 << 20
+	} else if r.URL.Path == apiRoot+"/rules/import" || r.URL.Path == apiRoot+"/rules" {
+		limit = 2 << 20
 	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
 	dec.DisallowUnknownFields()
@@ -57,11 +60,15 @@ func (s *service) status(w http.ResponseWriter) {
 	for i := range cfg.Lists {
 		cfg.Lists[i].Digest = ""
 	}
+	stats := s.stats.Load()
+	// Each block follows a query. Read in reverse order to keep blocked
+	// at or below queries even while new requests are arriving.
+	blocked := stats.blocked.Load()
 	respond(w, http.StatusOK, struct {
 		config
 		Queries uint64 `json:"queries"`
 		Blocked uint64 `json:"blocked"`
-	}{cfg, s.queries.Load(), s.blocked.Load()})
+	}{cfg, stats.queries.Load(), blocked})
 }
 
 // Preserve the enabled-by-default behavior for rules created by API users.
@@ -101,6 +108,21 @@ func (s *service) control() http.Handler {
 			s.status(w)
 		})
 	}
+	action := func(path string, run func()) {
+		mutate("POST "+apiRoot+path, func(w http.ResponseWriter, r *http.Request) error {
+			var req *struct{}
+			if err := decode(w, r, &req); err != nil {
+				return err
+			}
+			if req == nil {
+				return errors.New("ожидается пустой объект JSON")
+			}
+			run()
+			return nil
+		})
+	}
+	action("/cache/clear", s.clearCache)
+	action("/stats/reset", s.resetStats)
 	mutate("PATCH "+apiRoot, func(w http.ResponseWriter, r *http.Request) error {
 		var req struct {
 			Enabled    *bool   `json:"enabled"`
@@ -167,9 +189,16 @@ func (s *service) control() http.Handler {
 		}
 		return s.order(req.IDs)
 	})
+	mutate("POST "+apiRoot+"/rules/import", func(w http.ResponseWriter, r *http.Request) error {
+		var req json.RawMessage
+		if err := decode(w, r, &req); err != nil {
+			return err
+		}
+		return s.importRules(r.Context(), req)
+	})
 	mutate("PUT "+apiRoot+"/rules", func(w http.ResponseWriter, r *http.Request) error {
 		var req struct {
-			Rules []rule `json:"rules"`
+			Rules json.RawMessage `json:"rules"`
 		}
 		if err := decode(w, r, &req); err != nil {
 			return err
@@ -177,8 +206,12 @@ func (s *service) control() http.Handler {
 		if req.Rules == nil {
 			return errors.New("поле rules должно быть массивом правил")
 		}
+		rules, err := readRouteArray(bytes.NewReader(req.Rules))
+		if err != nil {
+			return err
+		}
 		return s.change(func(cfg *config) error {
-			cfg.Rules = req.Rules
+			cfg.Rules = rules
 			return nil
 		}, true)
 	})

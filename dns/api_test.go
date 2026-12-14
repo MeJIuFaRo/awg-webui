@@ -21,7 +21,7 @@ func testService(t *testing.T, dir string) *service {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.fetch = func(context.Context, string) (string, error) {
+	s.fetch = func(context.Context, string, int64) (string, error) {
 		return "", errors.New("no download in tests")
 	}
 	t.Cleanup(func() { s.current().router.close() })
@@ -91,14 +91,14 @@ func TestRefreshIndependentAndShrink(t *testing.T) {
 	dir := t.TempDir()
 	s := testService(t, dir)
 	h := s.control()
-	s.fetch = func(context.Context, string) (string, error) {
+	s.fetch = func(context.Context, string, int64) (string, error) {
 		return "a.example\nb.example\nc.example\n", nil
 	}
 	for i := 1; i <= 2; i++ {
 		request(t, h, "POST", apiRoot+"/lists", fmt.Sprintf(`{"name":"src%d","url":"https://example.com/%d"}`, i, i), 200)
 	}
 	old := s.current().cfg.Lists
-	s.fetch = func(_ context.Context, raw string) (string, error) {
+	s.fetch = func(_ context.Context, raw string, _ int64) (string, error) {
 		if strings.HasSuffix(raw, "/1") {
 			return "<html>error</html>", nil
 		}
@@ -121,13 +121,13 @@ func TestRefreshIndependentAndShrink(t *testing.T) {
 func TestStaleDownloadCannotOverwriteEdit(t *testing.T) {
 	s := testService(t, t.TempDir())
 	h := s.control()
-	s.fetch = func(context.Context, string) (string, error) {
+	s.fetch = func(context.Context, string, int64) (string, error) {
 		return "initial.example", nil
 	}
 	request(t, h, "POST", apiRoot+"/lists", `{"name":"u","url":"https://example.com/list"}`, 200)
 	id := s.current().cfg.Lists[0].ID
 	started, release := make(chan struct{}), make(chan struct{})
-	s.fetch = func(context.Context, string) (string, error) {
+	s.fetch = func(context.Context, string, int64) (string, error) {
 		close(started)
 		<-release
 		return "stale.example", nil

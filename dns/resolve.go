@@ -130,11 +130,14 @@ func (s *service) ServeDNS(w dns.ResponseWriter, q *dns.Msg) {
 		_ = w.WriteMsg(reply(q, dns.RcodeRefused))
 		return
 	}
-	s.queries.Add(1)
+	// Keep both increments in the same generation even if statistics are
+	// reset while waiting for an upstream CNAME.
+	stats := s.stats.Load()
+	stats.queries.Add(1)
 	var out result
 	m := s.resolve(context.Background(), q, ip.Addr(), &out)
 	if out.Blocked {
-		s.blocked.Add(1)
+		stats.blocked.Add(1)
 	}
 	if _, udp := w.RemoteAddr().(*net.UDPAddr); udp {
 		size := dns.MinMsgSize
