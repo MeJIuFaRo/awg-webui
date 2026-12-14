@@ -60,6 +60,9 @@
   // Top-layer dialogs sit above even a fixed canvas with maximum z-index.
   // Lift the same canvas (and non-interactive notices) without moving focus.
   function lift(node, on) {
+    // The global canvas also draws the speed test. Keep it and any prior
+    // notices below credential dialogs, including when a field gains focus.
+    if (on && dialog.querySelector('sakuga-input[type=password]')) on=false;
     if (!node.showPopover) return;
     if (on && !node.hasAttribute('popover')) {
       node.setAttribute('popover','manual');
@@ -82,7 +85,8 @@
     // Animate the contents, never the outer dialog or its focus trap.
     dismissAt=fx.at(dialog,.5,.5);
     enter(dialog.querySelector('.modal-inner'),22);
-    if (toasts.childElementCount) lift(toasts,true);
+    lift(canvas,!!dialog.querySelector('sakuga-input,sakuga-checkbox,sakuga-progress'));
+    lift(toasts,toasts.childElementCount>0);
     protectQR();
   }
   function profile(zoom=false) {
@@ -109,7 +113,7 @@
   // shadow buttons participate. The vendor button and toggle own their hits.
   function control(e) {
     const path=e.composedPath();
-    if (path.some(n=>n.matches?.('sakuga-toggle,sakuga-button,sakuga-stepper,sakuga-hold-button,sakuga-dial,sakuga-tabs,sakuga-dropzone,sakuga-tooltip'))) return;
+    if (path.some(n=>n.matches?.('sakuga-toggle,sakuga-button,sakuga-stepper,sakuga-hold-button,sakuga-dial,sakuga-tabs,sakuga-dropzone,sakuga-tooltip,sakuga-checkbox,sakuga-input,sakuga-slider,sakuga-accordion'))) return;
     const el=path.find(n=>n.matches?.('button,a[href]'));
     if (!el || el.disabled || el.matches('.handle,.profile-qr-action')) return;
     return el;
@@ -195,14 +199,14 @@
 
   document.addEventListener('focusin',e=>{
     const el=e.target;
-    if (!el.matches('input:not([type=checkbox]),textarea,select') || fx.calm) return;
+    if (!el.matches('sakuga-input[multiline],select') || fx.calm) return;
     if (dialog.contains(el)) lift(canvas,true);
     accent(el);
   });
   const lastStroke=new WeakMap();
   document.addEventListener('input',e=>{
     const el=e.target;
-    if (fx.calm || e.isComposing || !el.matches('textarea,input:not([type]),input[type=text],input[type=url],input[type=search]')) return;
+    if (fx.calm || e.isComposing || !el.matches('sakuga-input[multiline]')) return;
     if (fx.now-(lastStroke.get(el)??-1)<.12) return;
     lastStroke.set(el,fx.now);
     const p=fx.at(el,.04,1);
@@ -215,7 +219,7 @@
     spring(el,x=>compress(el,x*(el.type==='checkbox' ? .23 : .045)));
     accent(el,el.type==='checkbox'?'cut':'spark');
   },true);
-  document.addEventListener('invalid',e=>{if(e.target.matches('input,textarea,select'))shake(e.target);},true);
+  document.addEventListener('invalid',e=>{if(e.target.matches('sakuga-input,sakuga-checkbox,select'))shake(e.target);},true);
 
   function result(el,error=false) {
     if (!el || fx.calm) return;

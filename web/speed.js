@@ -5,8 +5,13 @@
 const MiB=1024*1024, DOWNLOAD_MAX=16*MiB, UPLOAD_MAX=8*MiB;
 const TRANSFER_SECONDS=7, TRANSFER_MS=TRANSFER_SECONDS*1000;
 const PING_TIMEOUT_MS=5000, OVERALL_TIMEOUT_MS=30000;
+const REDLINE_MBPS=100;
 const nf=new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2});
 const nfmt=value=>Number.isFinite(value)?nf.format(value):'—';
+function formatSpeed(value){
+  const text=nfmt(value);
+  return value>REDLINE_MBPS&&text===String(REDLINE_MBPS)?'>'+text:text;
+}
 const mbps=(bytes,ms)=>ms>0?bytes*8/(ms*1000):0;
 const clamp=(v,min,max)=>Math.max(min,Math.min(max,v));
 const abortError=()=>new DOMException('Проверка прервана','AbortError');
@@ -43,7 +48,7 @@ class AWGSpeed extends HTMLElement{
         <div class="speed-main"><div class="speed-visual">
           <div class="speed-gauge" role="meter" aria-label="Скорость соединения" aria-valuemin="0">
             <sakuga-dial inert aria-hidden="true"></sakuga-dial>
-            <div class="speed-range" aria-hidden="true"><span>0</span><span data-speed-limit></span></div>
+            <div class="speed-range" aria-hidden="true"><span>0</span><span data-speed-mid></span><span data-speed-limit></span></div>
           </div>
           <div class="speed-reading" aria-hidden="true"><strong data-speed-current>—</strong><span>Мбит/с</span></div>
           <span class="speed-phase" data-speed-phase>Готово к проверке</span>
@@ -56,40 +61,75 @@ class AWGSpeed extends HTMLElement{
     this.onClick=e=>{if(e.target.closest('[data-speed-start]'))this.start();if(e.target.closest('[data-speed-cancel]'))this.cancel();};this.addEventListener('click',this.onClick);
     this.gauge=this.querySelector('.speed-gauge');
     this.dial=this.querySelector('sakuga-dial');
+    this.dialPaused=false;
     this.progress=this.querySelector('[data-speed-progress]');
     // The standalone demo has a draggable slider, presets and a unitless readout.
     // Keep only its visual gauge. Expose the measured Mbps through the outer meter.
     this.dial.shadowRoot?.querySelectorAll('.presets,.read').forEach(el=>{el.style.display='none';});
     this.limit=this.querySelector('[data-speed-limit]');
+    this.mid=this.querySelector('[data-speed-mid]');
     this.current=this.querySelector('[data-speed-current]');this.phase=this.querySelector('[data-speed-phase]');this.message=this.querySelector('[data-speed-message]');this.startButton=this.querySelector('[data-speed-start]');this.cancelButton=this.querySelector('[data-speed-cancel]');
     this.resetGauge('Скорость пока не измерена');
   }
   disconnectedCallback(){this.runId++;this.abortReason='navigation';this.controller?.abort();this.progress.reset();this.controller=null;this.running=false;this.removeEventListener('click',this.onClick);this.ready=false;}
   updateStatus(phase,message,error=false){this.phase.textContent=phase;this.message.textContent=message;this.message.classList.toggle('error',error);window.AWGMotion?.result(error?this.message:this.phase,error);}
-  updateResult(name,value){const el=this.querySelector(`[data-speed-${name}]`);if(el){el.textContent=nfmt(value);if(Number.isFinite(value))window.AWGMotion?.result(el);}}
+  updateResult(name,value){const el=this.querySelector(`[data-speed-${name}]`);if(el){el.textContent=name==='ping'?nfmt(value):formatSpeed(value);if(Number.isFinite(value))window.AWGMotion?.result(el);}}
   resetGauge(label){
     // High dial values generate continuous effects. Park it between measurements.
-    this.cap=100;
     this.current.textContent='—';
     this.setGauge(0,label);
   }
   setGauge(value,label,settled=false){
     const v=Number.isFinite(value)?Math.max(0,value):0;
-    // The dial starts vibrating at 0.8 on its 0–2 scale. Keep the final
-    // reading in the first third (at most 0.7 after rounding).
-    const range=settled?3*v:v;
-    while(range>this.cap)this.cap*=2;
-    // Keep slow links visible on the dial's 20-step scale.
-    while(range>0&&range<this.cap/10&&this.cap>=1)this.cap/=10;
-    this.limit.textContent=nfmt(this.cap);
-    this.gauge.setAttribute('aria-valuemax',String(this.cap));
+    // The red sector starts at twelve o'clock. Scale the halves separately
+    // so increasing the upper limit cannot move a fast link out of red.
+    let mid=REDLINE_MBPS;
+    while(v>0&&v<mid/10&&mid>=1)mid/=10;
+    let cap=2*mid;
+    while(v>cap)cap*=2;
+    this.mid.textContent=nfmt(mid);
+    this.limit.textContent=nfmt(cap);
+    this.gauge.setAttribute('aria-valuemax',String(cap));
     this.gauge.setAttribute('aria-valuenow',String(v));
     this.gauge.setAttribute('aria-valuetext',label);
-    const level=Math.round(v/this.cap*20)/10;
-    if(this.dial.value!==level)this.dial.value=level;
+    // Sakuga rounds to tenths and lights the sector at 1.05. Compare the
+    // unrounded rate, then reserve the first red step for values above 100.
+    const red=v>REDLINE_MBPS;
+    this.gauge.toggleAttribute('data-redline',red);
+    const level=red
+      ? (10+Math.max(1,Math.round((v-mid)/(cap-mid)*10)))/10
+      : Math.round(v/mid*10)/10;
+    this.showDial(level,settled||level===1);
+  }
+  showDial(level,freeze){
+    const dial=this.dial;
+    if(dial.value===level&&this.dialPaused===freeze)return;
+    // Only suspend this dial's frame subscription. A running dial shakes
+    // even at the boundary, and fast final readings emit sparks forever.
+    if(freeze!==this.dialPaused){
+      if(freeze)dial.disconnectedCallback();
+      else dial.connectedCallback();
+      this.dialPaused=freeze;
+    }
+    if(freeze){
+      // Settle the pointer at the measured angle without heat, then restore
+      // the actual value and its red arc without triggering a second burst.
+      dial.setValue(0,false);
+      dial.ang.to=dial.valToAng(level);
+      dial.frame(2);
+      dial.setValue(level,false);
+      return;
+    }
+    dial.value=level;
+    // Start the spring on the correct side, within two steps of the target.
+    // This leaves room for both overshoot and residual shake from MAX.
+    const low=level>1?1.1:0,high=level>1?2:0.9;
+    dial.ang.x=clamp(dial.ang.x,dial.valToAng(Math.max(low,level-0.2)),dial.valToAng(Math.min(high,level+0.2)));
+    dial.ang.v=0;
+    dial.frame(0);
   }
   live(value,phase,settled=false){
-    const reading=nfmt(value);
+    const reading=formatSpeed(value);
     this.current.textContent=reading;
     this.setGauge(value,`${phase}: ${reading} Мбит/с`,settled);
   }
@@ -218,7 +258,7 @@ class AWGSpeed extends HTMLElement{
       this.progress.set(1,true);
       this.updateResult('upload',up);
       this.live(up,'Отдача',true);
-      this.updateStatus('Скорость отдачи',`Проверка завершена. Приём ${nfmt(down)} Мбит/с, отдача ${nfmt(up)} Мбит/с.`);
+      this.updateStatus('Скорость отдачи',`Проверка завершена. Приём ${formatSpeed(down)} Мбит/с, отдача ${formatSpeed(up)} Мбит/с.`);
     }catch(e){
       if(this.runId!==id||!this.isConnected)return;
       if(controller.signal.aborted&&this.abortReason==='user')this.updateStatus('Проверка отменена','Проверку можно запустить снова.');

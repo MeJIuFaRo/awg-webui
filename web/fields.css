@@ -1,0 +1,45 @@
+/* Application typography and native focus rings for Sakuga form fields. */
+sakuga-input {
+  display:block; min-width:0; width:100%;
+  --sk-input-width:100%;
+  --sk-dim:color-mix(in srgb,var(--muted),var(--ink) 15%);
+}
+sakuga-input::part(input) {
+  display:block; box-sizing:border-box; width:100%; min-width:0; min-height:42px;
+  padding:10px 12px; border:1px solid var(--line); border-radius:10px;
+  color:var(--ink); background:var(--surface-alt); caret-color:var(--purple);
+  font:500 13px/1.45 var(--font-body); box-shadow:0 2px 0 var(--line);
+}
+sakuga-input::part(input):focus {
+  outline:2px solid var(--purple); outline-offset:1px; border-color:var(--surface);
+}
+sakuga-input::part(multiline) {min-height:132px;resize:vertical;white-space:pre-wrap}
+sakuga-input::part(multiline)::placeholder {color:var(--sk-dim)}
+#rule-upstreams::part(multiline) {min-height:155px}
+#client-search::part(input) {padding-left:38px}
+.search-wrap>svg {z-index:1;pointer-events:none}
+sakuga-checkbox.checkbox-label {
+  display:block; font:600 12px/1.5 var(--font-body);color:var(--ink);
+  --sk-tick:var(--purple); --sk-sh:2px 3px 0 var(--sk-soft);
+}
+sakuga-checkbox::part(label) {gap:11px;min-height:34px}
+sakuga-checkbox::part(box) {width:27px;height:27px;border-width:1.5px;border-radius:8px}
+sakuga-checkbox::part(tick) {width:19px;height:19px}
+.form-actions {flex-wrap:wrap}
+.form-actions sakuga-button {min-width:0;max-width:100%;overflow:clip;overflow-clip-margin:12px}
+.form-actions sakuga-button::part(button) {
+  min-height:42px;width:100%;padding:10px 15px;border-width:1.5px;
+  white-space:normal;overflow-wrap:anywhere;font:800 13px/1.35 var(--font-heading);
+  box-shadow:2px 3px 0 var(--sk-soft)
+}
+.form-actions sakuga-button[variant=secondary] {--sk-alt-line:var(--line)}
+.form-actions sakuga-button[type=submit] {--sk-card:var(--ink);--sk-ink:var(--surface);--sk-btn-line:var(--ink)}
+.form-actions sakuga-button.danger {--sk-card:#a63d50;--sk-ink:#fff;--sk-btn-line:#a63d50}
+@container awg-ui (max-width:600px){
+  .form-actions sakuga-button {flex:1 1 98px}
+  .form-actions sakuga-button::part(button) {padding-inline:7px}
+}
+@media (prefers-reduced-motion:reduce) {
+  sakuga-input::part(input),sakuga-checkbox::part(box){transform:none!important}
+  sakuga-checkbox::part(tick){transition:none}
+}

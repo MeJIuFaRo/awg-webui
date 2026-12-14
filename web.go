@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -53,6 +54,8 @@ type certificateInfo struct {
 }
 type webServer struct {
 	sync.Mutex
+	configMu  sync.RWMutex
+	backupMu  sync.Mutex
 	authDir   string
 	sessions  map[string]webSession
 	rates     map[string]rate
@@ -62,6 +65,10 @@ type webServer struct {
 	cert      certificateInfo
 	certCheck time.Time
 	traffic   trafficHistory
+
+	// Written under both configMu and backupMu. Readers hold either lock.
+	recoveryPending bool
+	stopTraffic     context.CancelFunc
 }
 
 const cookieName = "__Host-awg"
@@ -166,6 +173,9 @@ func (s *webServer) proxy(client *http.Client) http.HandlerFunc {
 				return
 			}
 			h, _ := v["host"].(string)
+			if panelHost, _ := v["panelHost"].(string); panelHost != "" {
+				h = panelHost
+			}
 			cert := s.certificate("edge:443", h)
 			v["expires"] = cert.expires
 			v["certStatus"] = cert.status
@@ -192,6 +202,7 @@ func (s *webServer) handler() http.Handler {
 		respond(w, 200, object{"ok": true})
 	})
 	agentClient := unixClient(sockAgent)
+	s.registerBackup(mux, agentClient, dnsClient)
 	mux.HandleFunc("GET /api/v1/traffic", s.traffic.handle)
 	for _, p := range agentRoutes {
 		mux.HandleFunc(p, s.proxy(agentClient))
@@ -218,9 +229,14 @@ func (s *webServer) handler() http.Handler {
 func webMain() error {
 	s := newWebServer("/auth")
 	s.traffic.path = "/traffic/history.db"
+	backup := backupServices{unixClient(sockAgent), dnsClient, filepath.Dir(s.traffic.path)}
+	if err := backup.recover(s); err != nil {
+		return errors.New("не удалось завершить откат настроек при запуске")
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go s.traffic.collect(ctx, unixClient(sockAgent))
+	s.stopTraffic = cancel
+	go s.traffic.collect(ctx, unixClient(sockAgent), &s.configMu)
 	server := &http.Server{Addr: ":8080", Handler: s.handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 45 * time.Second, WriteTimeout: 130 * time.Second, IdleTimeout: 65 * time.Second, MaxHeaderBytes: 32768}
 	return server.ListenAndServe()
 }

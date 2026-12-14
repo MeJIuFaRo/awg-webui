@@ -9,7 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -114,8 +113,7 @@ func TestLinkAndProfile(t *testing.T) {
 }
 func TestIdentityAndAllocation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "peers.db")
-	master, _ := keyPair()
-	s, e := openStore(path, master)
+	s, e := openStore(path, "")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -128,16 +126,21 @@ func TestIdentityAndAllocation(t *testing.T) {
 	if s.save(tx, p) != nil || tx.Commit() != nil {
 		t.Fatal("save")
 	}
-	s.db.Close()
-	b, e := os.ReadFile(path)
-	if e != nil || bytes.Contains(b, []byte(p.Private)) || bytes.Contains(b, []byte(p.PSK)) {
-		t.Fatal("keys visible")
+	if e = s.db.Close(); e != nil {
+		t.Fatal(e)
 	}
-	s, e = openStore(path, master)
+	s, e = openStore(path, "")
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer s.db.Close()
+	var private, public, psk string
+	if e = s.db.QueryRow("SELECT private_key, public_key, preshared_key FROM clients WHERE id=?", p.ID).Scan(&private, &public, &psk); e != nil {
+		t.Fatal(e)
+	}
+	if private != p.Private || public != p.Public || psk != p.PSK {
+		t.Fatal("database does not contain the original client keys in plain text")
+	}
 	rows, e := s.all()
 	if e != nil || len(rows) != 1 || rows[0] != p {
 		t.Fatal("restart changed peer")

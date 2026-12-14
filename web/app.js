@@ -8,7 +8,7 @@ const icon = name => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
 const view = $('#view'), modal = $('#modal');
 const motion = window.AWGMotion;
 const state = {account:null,status:null,dns:null,page:'overview',dnsTab:'lists',timer:null,search:'',busy:null,client:null};
-const titles={overview:'Обзор',clients:'Клиенты',dns:'DNS-фильтр',settings:'Настройки'};
+const titles={overview:'Обзор',clients:'Клиенты',dns:'DNS-фильтр',backup:'Резервные копии',settings:'Настройки'};
 const roles = {administrator:'Администратор', moderator:'Модератор'};
 const isAdmin = () => state.account?.role === 'administrator';
 const sessionChannel = 'BroadcastChannel' in window ? new BroadcastChannel('awg-session') : null;
@@ -17,7 +17,7 @@ let requests = new AbortController();
 function toast(message,error=false){const n=document.createElement('div');n.className=`toast${error?' error':''}`;n.textContent=message;$('#toasts').append(n);motion.notice(n,error);}
 function reportError(error){if(error.name!=='AbortError')toast(error.message,true);}
 async function api(path,method='GET',body){
-  if (!isAdmin() && (path.startsWith('/dns') || path.startsWith('/accounts') ||
+  if (!isAdmin() && (path.startsWith('/dns') || path.startsWith('/backup') || path.startsWith('/accounts') ||
       path === '/restart' || (path === '/warp' && method !== 'GET'))) {
     throw new Error('Недостаточно прав');
   }
@@ -72,13 +72,14 @@ function clearSession(){
   if(modal.open)modal.close();
   modal.replaceChildren();
   $('#app').hidden=$('#offline').hidden=true;
-  for(const el of $$('[data-nav="dns"]'))el.hidden=true;
+  for(const el of $$('[data-nav="dns"],[data-nav="backup"]'))el.hidden=true;
   for(const el of $$('#session-name,#session-role,#top-health,#nav-count,#toasts,#login'))el.replaceChildren();
 }
 function showLogin(message=''){
   clearSession();
   $('#loading').hidden=true;$('#login').hidden=false;
-  $('#login').innerHTML=`<div class="login-card"><div class="brand"><span class="brand-mark"><span></span><i></i></span><span class="brand-copy"><strong>AWG<span>.</span></strong><small>CONTROL PLANE</small></span></div><h1>С возвращением</h1><p>Войдите, чтобы управлять своей приватной сетью.</p><form id="login-form" class="form-grid"><div class="field"><label for="username">Имя пользователя</label><input id="username" name="username" autocomplete="username" required autofocus></div><div class="field"><label for="password">Пароль</label><input id="password" name="password" type="password" autocomplete="current-password" required></div><div class="form-error" role="alert">${esc(message)}</div><button class="button full" type="submit">Войти в панель ${icon('chevron')}</button></form></div><div class="login-footer"><span>✳</span> &nbsp;ВАША СЕТЬ. ВАШИ ПРАВИЛА.</div>`;
+  $('#login').innerHTML=`<div class="login-card"><div class="brand"><span class="brand-mark"><span></span><i></i></span><span class="brand-copy"><strong>AWG<span>.</span></strong><small>CONTROL PLANE</small></span></div><h1>С возвращением</h1><p>Войдите, чтобы управлять своей приватной сетью.</p><form id="login-form" class="form-grid"><div class="field"><label for="username">Имя пользователя</label><sakuga-input id="username" name="username" autocomplete="username" required autofocus></sakuga-input></div><div class="field"><label for="password">Пароль</label><sakuga-input id="password" name="password" type="password" autocomplete="current-password" required></sakuga-input></div><div class="form-error" role="alert">${esc(message)}</div><button class="button full" type="submit">Войти в панель ${icon('chevron')}</button></form></div><div class="login-footer"><span>✳</span> &nbsp;ВАША СЕТЬ. ВАШИ ПРАВИЛА.</div>`;
+  AWGFields.bind($('#login-form'));
   motion.enter($('.login-card'),12);
   $('#login-form').addEventListener('submit',async e=>{
     e.preventDefault();
@@ -105,7 +106,7 @@ async function start(account){
     $('#login').replaceChildren();
     $('#session-name').textContent=account.username;
     $('#session-role').textContent=roles[account.role];
-    for(const el of $$('[data-nav="dns"]'))el.hidden=!isAdmin();
+    for(const el of $$('[data-nav="dns"],[data-nav="backup"]'))el.hidden=!isAdmin();
     $('#loading').hidden=true;
     $('#app').hidden=false;
     updateChrome();
@@ -117,22 +118,6 @@ async function start(account){
 function syncSession(){clearSession();start();}
 sessionChannel?.addEventListener('message',syncSession);
 window.addEventListener('pageshow',event=>{if(event.persisted)syncSession();});
-// Keep the panel's zoom independent of the selected chart period.
-const frame = $('.ui-frame');
-let scale = 120;
-function setScale(value, save = true) {
-  scale = Number.isInteger(value) && value >= 90 && value <= 150 && value % 10 === 0 ? value : 120;
-  frame.style.setProperty('--ui-scale', String(scale / 100));
-  $('#scale-reset').textContent = scale + '%';
-  $('#scale-reset').setAttribute('aria-label', 'Масштаб ' + scale + '%. Вернуть 100%');
-  $('#scale-down').disabled = scale <= 90;
-  $('#scale-up').disabled = scale >= 150;
-  if (save) { try { localStorage.setItem('awg-scale',String(scale)); } catch {} }
-}
-try { setScale(Number(localStorage.getItem('awg-scale')), false); } catch { setScale(120,false); }
-$('#scale-down').addEventListener('click',()=>setScale(scale-10));
-$('#scale-up').addEventListener('click',()=>setScale(scale+10));
-$('#scale-reset').addEventListener('click',()=>setScale(100));
 let statusVersion = 0;
 async function poll() {
   if (!state.status) return false;
@@ -166,7 +151,7 @@ function navigate() {
   const [page, query] = location.hash.slice(1).split('?');
   const previous = state.client;
   state.page = Object.hasOwn(titles, page) ? page : 'overview';
-  if (state.page === 'dns' && !isAdmin()) {
+  if (['dns','backup'].includes(state.page) && !isAdmin()) {
     state.page = 'overview';
     history.replaceState(null,'','#overview');
   }
@@ -185,7 +170,19 @@ function navigate() {
   motion.enter(view,10);
 }
 window.addEventListener('hashchange',navigate);
-function render(){if(!state.status)return;if(state.page==='overview')renderOverview();if(state.page==='clients')renderClients();if(state.page==='settings')renderSettings();}
+function render(){
+  if(!state.status)return;
+  if(state.page==='overview')renderOverview();
+  if(state.page==='clients')renderClients();
+  if(state.page==='settings')renderSettings();
+  if(state.page==='backup' && isAdmin()){
+    window.AWGBackup.render({
+      view,head,icon,esc,showModal,toast,reportError,signal:requests.signal,
+      expire(){sessionChannel?.postMessage('changed');showLogin('Войдите в панель заново.');},
+      async onRestored(){state.dns=null;AWGTraffic.reset();await reloadStatus();}
+    });
+  }
+}
 
 function trafficPanel(peer=false) {
   return `<section class="card panel traffic-panel">
@@ -255,11 +252,12 @@ function renderClients() {
     </div>
     <sakuga-pull-refresh>
       <div class="peer-toolbar" slot="toolbar">
-        <div class="search-wrap">${icon('search')}<input id="client-search" type="search" placeholder="Поиск по имени или IP" value="${esc(state.search)}" aria-label="Поиск клиентов"></div>
+        <div class="search-wrap">${icon('search')}<sakuga-input id="client-search" type="search" placeholder="Поиск по имени или IP" value="${esc(state.search)}" aria-label="Поиск клиентов"></sakuga-input></div>
         <span class="tiny-label" id="client-found" role="status"></span>
       </div>
       <div id="client-list"></div>
     </sakuga-pull-refresh>`;
+  AWGFields.bind($('.search-wrap'));
   $('#client-search').addEventListener('input', e => {
     state.search = e.target.value;
     renderClientRows();
@@ -396,14 +394,15 @@ function updateClientStats() {
 function showModal(title,description,content,onSubmit,submit='Сохранить',danger=false){
   profile=null;
   modal.classList.remove('profile-modal','profile-zoom');
-  modal.innerHTML=`<div class="modal-inner"><div class="modal-head"><div><h2 id="modal-title">${esc(title)}</h2>${description?`<p>${esc(description)}</p>`:''}</div><button class="icon-button" type="button" data-action="close-modal" aria-label="Закрыть">${icon('close')}</button></div><form id="modal-form" class="form-grid">${content}<div class="form-error" id="modal-error" role="alert"></div><div class="form-actions"><button type="button" class="button secondary" data-action="close-modal">Отмена</button>${submit?`<button type="submit" class="button ${danger?'danger':''}">${esc(submit)}</button>`:''}</div></form></div>`;
+  modal.innerHTML=`<div class="modal-inner"><div class="modal-head"><div><h2 id="modal-title">${esc(title)}</h2>${description?`<p>${esc(description)}</p>`:''}</div><button class="icon-button" type="button" data-action="close-modal" aria-label="Закрыть">${icon('close')}</button></div><form id="modal-form" class="form-grid">${content}<div class="form-error" id="modal-error" role="alert"></div><div class="form-actions"><sakuga-button type="button" variant="secondary" data-action="close-modal">Отмена</sakuga-button>${submit?`<sakuga-button type="submit" class="${danger?'danger':''}">${esc(submit)}</sakuga-button>`:''}</div></form></div>`;
+  AWGFields.bind(modal);
   if(!modal.open)modal.showModal();motion.openDialog();const form=$('#modal-form',modal);form.addEventListener('submit',async e=>{e.preventDefault();const button=$('[type=submit]',form),err=$('.form-error',form);if(!button||button.disabled||!form.isConnected)return;button.disabled=true;err.textContent='';try{const result=await onSubmit(form);if(result!==false&&modal.open&&form.isConnected)modal.close();}catch(ex){err.textContent=ex.message;motion.result(err,true);}finally{button.disabled=false;}});
 }
 function confirmAction(title,description,body,action,submit='Продолжить'){showModal(title,description,`<div class="notice">${esc(body)}</div>`,action,submit,true);}
 function clientById(id){return (state.status?.clients||[]).find(c=>String(c.id)===String(id));}
 async function reloadStatus(){const s=await api('/status');statusVersion++;state.status=s;updateChrome();return s;}
-function createClient(){showModal('Новый клиент','Создайте отдельный профиль для устройства.',`<div class="field"><label for="client-name">Название устройства</label><input id="client-name" name="name" required maxlength="100" placeholder="Например, Мой ноутбук" autofocus><small>Это имя видно только в панели.</small></div>`,async form=>{const name=form.elements.name.value.trim();if(!name)throw new Error('Укажите название клиента');const result=await api('/clients','POST',{name});await reloadStatus();if(state.page==='clients')renderClients();if(state.page==='overview')updateOverview();toast('Клиент создан');if(result.id){await showProfile(result.id);return false;}},'Создать клиента');}
-function editClient(id){const c=clientById(id);if(!c)return;showModal('Название клиента','Изменение не влияет на существующее подключение.',`<div class="field"><label for="client-name">Название устройства</label><input id="client-name" name="name" value="${esc(c.name)}" maxlength="100" required autofocus></div>`,async f=>{const name=f.elements.name.value.trim();if(!name)throw new Error('Укажите название клиента');await api(`/clients/${encodeURIComponent(id)}`,'PATCH',{name});await reloadStatus();if(state.page==='clients')renderClients();toast('Название обновлено');});}
+function createClient(){showModal('Новый клиент','Создайте отдельный профиль для устройства.',`<div class="field"><label for="client-name">Название устройства</label><sakuga-input id="client-name" name="name" required maxlength="100" placeholder="Например, Мой ноутбук" autofocus></sakuga-input><small>Это имя видно только в панели.</small></div>`,async form=>{const name=form.elements.name.value.trim();if(!name)throw new Error('Укажите название клиента');const result=await api('/clients','POST',{name});await reloadStatus();if(state.page==='clients')renderClients();if(state.page==='overview')updateOverview();toast('Клиент создан');if(result.id){await showProfile(result.id);return false;}},'Создать клиента');}
+function editClient(id){const c=clientById(id);if(!c)return;showModal('Название клиента','Изменение не влияет на существующее подключение.',`<div class="field"><label for="client-name">Название устройства</label><sakuga-input id="client-name" name="name" value="${esc(c.name)}" maxlength="100" required autofocus></sakuga-input></div>`,async f=>{const name=f.elements.name.value.trim();if(!name)throw new Error('Укажите название клиента');await api(`/clients/${encodeURIComponent(id)}`,'PATCH',{name});await reloadStatus();if(state.page==='clients')renderClients();toast('Название обновлено');});}
 function deleteClient(id){const c=clientById(id);if(!c)return;confirmAction('Удалить клиента?',c.name,'Профиль и доступ этого устройства будут удалены.',async()=>{await api(`/clients/${encodeURIComponent(id)}`,'DELETE',{});await reloadStatus();if(state.page==='clients' && state.client===id)location.replace('#clients');else if(state.page==='clients')updateClientStats();if(state.page==='overview')updateOverview();toast('Клиент удалён');},'Удалить');}
 function rotateClient(id){const c=clientById(id);if(!c)return;confirmAction('Обновить ключи?',c.name,'Текущий профиль перестанет работать. После обновления установите новый профиль на устройство.',async()=>{await api(`/clients/${encodeURIComponent(id)}/rotate`,'POST',{});await reloadStatus();updateClientStats();toast('Ключи обновлены');await showProfile(id);return false;},'Обновить ключи');}
 // Native disabled buttons may lose focus while a PATCH is pending. Do not
@@ -636,7 +635,7 @@ function renderDNS(){
   view.innerHTML=head('ЗАЩИТА И МАРШРУТИЗАЦИЯ','DNS-фильтр','Контроль запросов и правила для вашей сети.')+`<div class="stats-strip"><div class="card compact-metric"><small>ВСЕГО ЗАПРОСОВ</small><strong id="dns-queries">${number(d.queries)}</strong></div><div class="card compact-metric"><small>ЗАБЛОКИРОВАНО</small><strong id="dns-blocked">${number(d.blocked)}</strong></div><div class="card compact-metric"><small>СПИСКОВ АКТИВНО</small><strong>${number(lists.filter(x=>x.enabled).length)} / ${number(lists.length)}</strong></div></div><div class="dns-layout"><div class="dns-main"><section class="card panel"><sakuga-tabs id="dns-tabs" label="Разделы DNS" selected="${state.dnsTab==='lists'?0:1}">
       <option value="lists">Списки блокировки (${number(lists.length)})</option>
       <option value="rules">Маршруты DNS (${number(rules.length)})</option>
-    </sakuga-tabs><div id="dns-content" role="tabpanel"></div></section><section class="card panel"><div class="panel-head"><div><h2>Проверить запрос</h2><p>Узнайте, как DNS обработает домен для конкретного клиента</p></div>${icon('search')}</div><form id="dns-check-form" class="form-grid"><div class="field"><label for="check-ip">IP клиента</label><input id="check-ip" name="ip" placeholder="IP-адрес клиента" required></div><div class="field"><label for="check-domain">Домен</label><input id="check-domain" name="domain" placeholder="example.com" required></div><div class="field"><label for="check-type">Тип запроса</label><select id="check-type" name="type"><option>A</option><option>AAAA</option><option>TXT</option><option>MX</option><option>CNAME</option><option>NS</option></select></div><sakuga-toast class="dns-action" id="dns-check"><button class="button secondary" type="submit">${icon('search')} Проверить</button></sakuga-toast><div id="check-result" aria-live="polite"></div></form></section></div><aside class="dns-side"><section class="card panel"><div class="panel-head"><div><h2>Настройки фильтра</h2><p>Действуют для клиентов с включённым DNS-фильтром</p></div></div><div class="switch-line"><div><strong>DNS-фильтрация</strong><small>Блокировать домены из списков</small></div>${toggleHTML('DNS-фильтрация',d.enabled,'dns-enabled')}</div><div class="switch-line"><div><strong>Автообновление</strong><small>Для списков по URL</small></div>${toggleHTML('Автообновление списков',d.autoUpdate,'dns-auto')}</div>
+    </sakuga-tabs><div id="dns-content" role="tabpanel"></div></section><section class="card panel"><div class="panel-head"><div><h2>Проверить запрос</h2><p>Узнайте, как DNS обработает домен для конкретного клиента</p></div>${icon('search')}</div><form id="dns-check-form" class="form-grid"><div class="field"><label for="check-ip">IP клиента</label><sakuga-input id="check-ip" name="ip" placeholder="IP-адрес клиента" required></sakuga-input></div><div class="field"><label for="check-domain">Домен</label><sakuga-input id="check-domain" name="domain" placeholder="example.com" required></sakuga-input></div><div class="field"><label for="check-type">Тип запроса</label><select id="check-type" name="type"><option>A</option><option>AAAA</option><option>TXT</option><option>MX</option><option>CNAME</option><option>NS</option></select></div><sakuga-toast class="dns-action" id="dns-check"><button class="button secondary" type="submit">${icon('search')} Проверить</button></sakuga-toast><div id="check-result" aria-live="polite"></div></form></section></div><aside class="dns-side"><section class="card panel"><div class="panel-head"><div><h2>Настройки фильтра</h2><p>Действуют для клиентов с включённым DNS-фильтром</p></div></div><div class="switch-line"><div><strong>DNS-фильтрация</strong><small>Блокировать домены из списков</small></div>${toggleHTML('DNS-фильтрация',d.enabled,'dns-enabled')}</div><div class="switch-line"><div><strong>Автообновление</strong><small>Для списков по URL</small></div>${toggleHTML('Автообновление списков',d.autoUpdate,'dns-auto')}</div>
     ${dnsTimePicker(d.updateTime||'04:30')}
     </section>
     <section class="card panel" id="dns-maintenance"></section>
@@ -645,6 +644,7 @@ function renderDNS(){
   setupDNSAction($('#dns-check'));
   renderDNSContent();
   $('#check-ip').value=(state.status.clients||[]).map(c=>String(c.ip||'').split('/')[0]).find(isIP)||'';
+  AWGFields.bind($('#dns-check-form'));
   setupDNSClock();
   setupDNSMaintenance();
   $('#dns-check-form').addEventListener('submit',checkDNS);
@@ -773,7 +773,7 @@ async function checkDNS(e) {
   } finally { button.disabled=false; }
 }
 
-function editRule(item=null){const editing=!!item;showModal(editing?'Изменить маршрут':'Новый маршрут','Для первого совпавшего правила используется указанный резолвер.',`<div class="field"><label for="rule-domain">Домен</label><input id="rule-domain" name="domain" value="${esc(item?.domain||'')}" placeholder="example.com" required><small>Шаблон *.example.com совпадает только с поддоменами.</small></div><label class="checkbox-label"><input name="subdomains" type="checkbox" ${item?.subdomains?'checked':''}> Включая поддомены</label><div class="field"><label for="rule-upstreams">Резолверы</label><textarea id="rule-upstreams" name="upstreams" required placeholder="1.1.1.1\nudp://8.8.8.8:53\ntcp://9.9.9.9:53\ntls://dns.google?bootstrap=8.8.8.8\nhttps://cloudflare-dns.com/dns-query\nquic://dns.adguard-dns.com">${esc((item?.upstreams||[]).join('\n'))}</textarea><small>До 6 адресов, каждый с новой строки. udp:// и tcp:// принимают IP; tls://, https:// и quic:// — IP или домен. Для bootstrap можно добавить ?bootstrap=1.1.1.1.</small></div><label class="checkbox-label"><input name="enabled" type="checkbox" ${!editing||item.enabled?'checked':''}> Правило включено</label>`,async f=>{const domain=f.elements.domain.value.trim(),upstreams=f.elements.upstreams.value.split(/\r?\n/).map(x=>asUpstream(x.trim())).filter(Boolean);if(!domain||!upstreams.length)throw new Error('Укажите домен и хотя бы один резолвер');if(upstreams.length>6)throw new Error('Можно указать не более 6 резолверов');const rule={id:item?.id||'',domain,subdomains:f.elements.subdomains.checked,upstreams,enabled:f.elements.enabled.checked};const rules=editing?state.dns.rules.map(x=>String(x.id)===String(item.id)?rule:x):[...(state.dns.rules||[]),rule];state.dns=await api('/dns/rules','PUT',{rules});renderDNS();toast(editing?'Маршрут сохранён':'Маршрут добавлен');},editing?'Сохранить':'Добавить');}
+function editRule(item=null){const editing=!!item;showModal(editing?'Изменить маршрут':'Новый маршрут','Для первого совпавшего правила используется указанный резолвер.',`<div class="field"><label for="rule-domain">Домен</label><sakuga-input id="rule-domain" name="domain" value="${esc(item?.domain||'')}" placeholder="example.com" required></sakuga-input><small>Шаблон *.example.com совпадает только с поддоменами.</small></div><sakuga-checkbox class="checkbox-label" name="subdomains" ${item?.subdomains?'checked':''}>Включая поддомены</sakuga-checkbox><div class="field"><label for="rule-upstreams">Резолверы</label><sakuga-input multiline id="rule-upstreams" name="upstreams" required placeholder="1.1.1.1\nudp://8.8.8.8:53\ntcp://9.9.9.9:53\ntls://dns.google?bootstrap=8.8.8.8\nhttps://cloudflare-dns.com/dns-query\nquic://dns.adguard-dns.com">${esc((item?.upstreams||[]).join('\n'))}</sakuga-input><small>До 6 адресов, каждый с новой строки. udp:// и tcp:// принимают IP; tls://, https:// и quic:// — IP или домен. Для bootstrap можно добавить ?bootstrap=1.1.1.1.</small></div><sakuga-checkbox class="checkbox-label" name="enabled" ${!editing||item.enabled?'checked':''}>Правило включено</sakuga-checkbox>`,async f=>{const domain=f.elements.domain.value.trim(),upstreams=f.elements.upstreams.value.split(/\r?\n/).map(x=>asUpstream(x.trim())).filter(Boolean);if(!domain||!upstreams.length)throw new Error('Укажите домен и хотя бы один резолвер');if(upstreams.length>6)throw new Error('Можно указать не более 6 резолверов');const rule={id:item?.id||'',domain,subdomains:f.elements.subdomains.checked,upstreams,enabled:f.elements.enabled.checked};const rules=editing?state.dns.rules.map(x=>String(x.id)===String(item.id)?rule:x):[...(state.dns.rules||[]),rule];state.dns=await api('/dns/rules','PUT',{rules});renderDNS();toast(editing?'Маршрут сохранён':'Маршрут добавлен');},editing?'Сохранить':'Добавить');}
 
 let warpBusy = false;
 let warpVersion = 0;
@@ -799,8 +799,8 @@ function mountWarp(){
     if(next&&!warpInfo.consent){
       toggle.checked=false;
       showModal('Включить Cloudflare WARP?', 'Первая регистрация', `<div class="notice">Будут зарегистрированы два устройства WARP — для wgcf и MASQUE. Для клиентов с включённым WARP изменится адрес выхода в интернет. Системные службы сервера сохранят обычный маршрут.</div>
-       <label class="checkbox-label"><input type="checkbox" name="accept" required><span>Я принимаю <a href="https://www.cloudflare.com/application/terms/" target="_blank" rel="noopener noreferrer">условия Cloudflare</a> для обеих регистраций.</span></label>`,
-       async()=>{await changeWarp(true,true);},'Зарегистрировать и включить');
+       <sakuga-checkbox class="checkbox-label" name="accept" required><span>Я принимаю <a href="https://www.cloudflare.com/application/terms/" target="_blank" rel="noopener noreferrer">условия Cloudflare</a> для обеих регистраций.</span></sakuga-checkbox>`,
+       async form=>{if(!form.elements.accept.checked)throw new Error('Подтвердите согласие с условиями Cloudflare');await changeWarp(true,true);},'Зарегистрировать и включить');
     }else changeWarp(next,false).catch(reportError);
   });
 }
@@ -887,20 +887,20 @@ async function loadAccounts(){
 
 function passwordFields(autofocus=false){
   return `<div class="field"><label for="new-password">Новый пароль</label>
-      <input id="new-password" name="password" type="password" autocomplete="new-password" aria-describedby="password-help modal-error" required ${autofocus?'autofocus':''}>
-      <small id="password-help">От 14 до 256 символов.</small>
+      <sakuga-input id="new-password" name="password" type="password" autocomplete="new-password" minlength="8" aria-describedby="password-help modal-error" required ${autofocus?'autofocus':''}></sakuga-input>
+      <small id="password-help">От 8 до 256 символов.</small>
     </div>
     <div class="field"><label for="repeat-password">Повторите новый пароль</label>
-      <input id="repeat-password" name="repeatPassword" type="password" autocomplete="new-password" aria-describedby="modal-error" required>
+      <sakuga-input id="repeat-password" name="repeatPassword" type="password" autocomplete="new-password" minlength="8" aria-describedby="modal-error" required></sakuga-input>
     </div>`;
 }
 
 function newPassword(form){
   const {password,repeatPassword}=form.elements;
   const length=[...password.value].length;
-  if(length<14 || length>256){
+  if(length<8 || length>256){
     password.focus();
-    throw new Error('В пароле должно быть от 14 до 256 символов.');
+    throw new Error('В пароле должно быть от 8 до 256 символов.');
   }
   if(/^\p{White_Space}+$/u.test(password.value) || password.value.includes('\0')){
     password.focus();
@@ -917,7 +917,7 @@ function createAccount(){
   if(!isAdmin())return;
   showModal('Новая учётная запись','Доступ к веб-панели',`
     <div class="field"><label for="account-username">Имя пользователя</label>
-      <input id="account-username" name="username" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="username-help modal-error" required autofocus>
+      <sakuga-input id="account-username" name="username" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="username-help modal-error" required autofocus></sakuga-input>
       <small id="username-help">До 64 символов. Допустимы буквы, цифры, точка, дефис и подчёркивание.</small>
     </div>
     <div class="field"><label for="account-role">Уровень доступа</label>
@@ -949,7 +949,7 @@ function editPassword(account){
   showModal(title,`${account.username} · ${notice}`,`
     <input type="hidden" name="username" autocomplete="username" value="${esc(account.username)}">
     ${own?`<div class="field"><label for="current-password">Текущий пароль</label>
-      <input id="current-password" name="currentPassword" type="password" autocomplete="current-password" aria-describedby="modal-error" required autofocus>
+      <sakuga-input id="current-password" name="currentPassword" type="password" autocomplete="current-password" aria-describedby="modal-error" required autofocus></sakuga-input>
     </div>`:''}${passwordFields(!own)}`,async form=>{
     const password=newPassword(form);
     if(own){

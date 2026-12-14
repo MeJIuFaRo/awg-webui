@@ -10,9 +10,14 @@ import (
 // lists share a shorter window, always at the original six-second cadence.
 const clientPointBudget = 1 << 20
 
+func clientPointLimit(peers int) int {
+	return min(int(trafficWindow/trafficInterval), clientPointBudget/max(1, peers))
+}
+
 type clientTraffic struct {
-	mu   sync.RWMutex
-	byID map[string]*clientSeries
+	mu    sync.RWMutex
+	byID  map[string]*clientSeries
+	limit int
 }
 
 type clientSeries struct {
@@ -68,7 +73,10 @@ func (h *clientTraffic) record(now int64, previous trafficSample, next trafficSn
 		clear(h.byID)
 		return nil
 	}
-	limit := min(int(trafficWindow/trafficInterval), clientPointBudget/max(1, peers))
+	if next.clients != nil || h.limit == 0 {
+		h.limit = clientPointLimit(peers)
+	}
+	limit := h.limit
 	for id, s := range h.byID {
 		// Only a complete roster can distinguish deletion from an outage.
 		_, enabled := next.clients[id]
@@ -107,12 +115,22 @@ func (h *clientTraffic) record(now int64, previous trafficSample, next trafficSn
 }
 
 func (h *clientTraffic) points(id string, now, since int64) []trafficPoint {
+	points, _, _ := h.recent(id, now, since)
+	return points
+}
+
+// Return the live tail and the last timestamp that may need a disk lookup.
+func (h *clientTraffic) recent(id string, now, since int64) ([]trafficPoint, int64, int) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
+	limit := h.limit
+	if limit == 0 {
+		limit = clientPointLimit(0)
+	}
 	s := h.byID[id]
 	points := []trafficPoint{}
-	if s == nil {
-		return points
+	if s == nil || s.size == 0 {
+		return points, now, limit
 	}
 	start := max(now-trafficWindow.Milliseconds(), since)
 	for i := s.size - 1; i >= 0; i-- {
@@ -125,5 +143,5 @@ func (h *clientTraffic) points(id string, now, since int64) []trafficPoint {
 		}
 	}
 	slices.Reverse(points)
-	return points
+	return points, min(now, s.at(0).Time-1), limit
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -45,6 +46,19 @@ func (s *webServer) authorize(api *http.ServeMux) http.Handler {
 			return
 		}
 		_, pattern := api.Handler(r)
+		// During an export snapshot or a restore, exclude competing writes
+		// through either management socket and changes to account credentials.
+		if r.Method != "GET" && !strings.HasPrefix(pattern, "POST /api/v1/backup/") && pattern != "POST /api/v1/speed/upload" {
+			if !s.configMu.TryRLock() {
+				failure(w, 409, "Выполняется резервное копирование или восстановление")
+				return
+			}
+			defer s.configMu.RUnlock()
+			if s.recoveryPending {
+				failure(w, 503, errRecoveryPending.Error())
+				return
+			}
+		}
 		if pattern == "POST /api/v1/login" {
 			api.ServeHTTP(w, r)
 			return
@@ -216,7 +230,7 @@ func (s *webServer) editAccounts(w http.ResponseWriter, r *http.Request, fn func
 	return true
 }
 
-const passwordRule = "Пароль должен содержать от 14 до 256 символов"
+const passwordRule = "Пароль должен содержать от 8 до 256 символов"
 
 func (s *webServer) createAccount(w http.ResponseWriter, r *http.Request) {
 	var v struct{ Username, Password, Role string }

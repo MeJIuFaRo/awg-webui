@@ -1,0 +1,81 @@
+awg-backup{
+  display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:16px;
+  align-items:start;min-width:0;font:500 11px/1.55 var(--font-body);
+  --backup-text:color-mix(in srgb,var(--muted),var(--ink) 32%)
+}
+awg-backup .panel-head{margin-bottom:16px}
+awg-backup .panel-head>svg{width:18px;height:18px;flex:none;color:var(--purple)}
+awg-backup p{margin:0;color:var(--backup-text)}
+awg-backup .panel-head p{margin-top:5px;color:var(--backup-text)}
+.backup-export{display:flex;flex-direction:column;gap:16px}
+.backup-export .panel-head{margin:0}
+.backup-contents{list-style:none;padding:0;margin:0}
+.backup-contents li{
+  display:flex;align-items:center;gap:10px;padding:10px 0;
+  border-bottom:1px solid var(--line);font-size:12px
+}
+.backup-contents li:first-child{padding-top:0}
+.backup-contents svg{flex:none;width:15px;height:15px;color:var(--purple)}
+.backup-warning{color:var(--ink);font:500 11px/1.6 var(--font-body)}
+.backup-warning strong{display:block;color:var(--ink);margin-bottom:2px}
+.backup-export .button{align-self:flex-start}
+.backup-import{container:backup / inline-size}
+.backup-inputs{display:grid;grid-template-columns:216px minmax(0,1fr);align-items:center;gap:26px}
+.backup-inputs .source-file{padding:7px 0 11px}
+.backup-inputs sakuga-dropzone{overflow-clip-margin:18px}
+.backup-options{display:grid;gap:15px;min-width:0}
+.backup-options p{margin:4px 0 0 38px}
+.backup-options sakuga-checkbox{overflow-wrap:anywhere}
+#backup-status:not(:empty),#backup-error:not(:empty){margin-top:17px;overflow-wrap:anywhere}
+#backup-status{color:var(--purple);font-weight:700}
+#backup-error{color:var(--red)}
+.backup-info{margin:10px 0 0;padding:4px 14px;background:var(--surface-alt);border:1px solid var(--line);border-radius:10px}
+.backup-info div{display:flex;align-items:baseline;justify-content:space-between;gap:10px;padding:7px 0;font:500 11px/1.45 var(--font-body)}
+.backup-info div+div{border-top:1px solid var(--line)}
+.backup-info dt{color:var(--ink)}
+.backup-info dd{margin:0;font-weight:700;overflow-wrap:anywhere;text-align:right;font-variant-numeric:tabular-nums}
+#backup-summary .backup-warning,#backup-confirmation .backup-warning{margin-top:10px;color:var(--purple)}
+.backup-actions{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding-top:16px;margin-top:18px;border-top:1px solid var(--line)
+}
+.backup-actions .button{flex:none}
+#backup-confirmation{min-width:0;font:500 12px/1.55 var(--font-body);overflow-wrap:anywhere}
+#backup-confirmation p{margin:10px 0 0}
+#backup-confirmation #backup-phase{color:var(--purple);font-weight:700;text-align:center}
+#backup-phase:empty{display:none}
+#backup-progress{
+  --sk-progress-width:min(280px,100%);--sk-fill:var(--purple);
+  margin:auto;overflow:clip;overflow-clip-margin:12px;font-family:var(--font-body)
+}
+#backup-progress::part(progress){padding:86px 0 7px}
+#backup-progress::part(bar){height:24px;border-width:2px}
+#backup-progress::part(label){
+  margin:46px auto 0;padding:2px 9px;border-width:2px;box-shadow:3px 3px 0 var(--sk-fill);
+  font:800 13px/1.2 var(--font-body);font-variant-numeric:tabular-nums
+}
+.modal-inner:has(#backup-progress:not([hidden])) .modal-head p{display:none}
+#modal-form:has(#backup-confirmation) .form-error:empty{display:none}
+#backup-done{--sk-card:var(--ink);--sk-ink:var(--surface);--sk-btn-line:var(--ink)}
+@media(prefers-reduced-motion:reduce){
+  #backup-progress::part(progress){padding-top:0}
+  #backup-progress::part(label){margin-top:8px;transform:none!important}
+}
+#modal-form:has(#backup-confirmation){grid-template-columns:minmax(0,1fr);gap:10px}
+#modal-form:has(#backup-confirmation) .form-actions{margin-top:4px;flex-wrap:wrap}
+#modal-form:has(#backup-confirmation) .form-error{overflow-wrap:anywhere}
+@container backup (max-width:455px){
+  .backup-inputs{grid-template-columns:minmax(0,1fr);gap:16px}
+}
+@container backup (max-width:350px){
+  .backup-actions{align-items:stretch;flex-direction:column}
+  .backup-options p{margin-left:0}
+}
+@container awg-ui (max-width:980px){
+  awg-backup{grid-template-columns:minmax(0,1fr)}
+}
+@container awg-ui (max-width:540px){
+  .backup-export .button{align-self:stretch}
+  .backup-info div{flex-wrap:wrap;gap:3px 8px}
+  .backup-info dd{margin-left:auto}
+}

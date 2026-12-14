@@ -86,6 +86,7 @@ func parseRoutes(text string) ([]rule, error) {
 }
 
 func (s *service) importRules(ctx context.Context, req json.RawMessage) error {
+	generation := s.restored.Load()
 	// Read one key explicitly. Decoding to a map would discard duplicate keys.
 	dec := json.NewDecoder(bytes.NewReader(req))
 	first, err := dec.Token()
@@ -113,7 +114,7 @@ func (s *service) importRules(ctx context.Context, req json.RawMessage) error {
 	}
 	// Only merge after fetching. Edits made during the download take precedence.
 	return s.change(func(cfg *config) error {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || generation != s.restored.Load() {
 			return errors.New("импорт маршрутов DNS прерван")
 		}
 		if len(cfg.Rules)+len(incoming) > maxRoutes {

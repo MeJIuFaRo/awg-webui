@@ -29,11 +29,11 @@ type accountHTTPClient struct {
 	cookie  *http.Cookie
 }
 
-func seedLegacyHTTPAccount(t *testing.T) string {
+func seedLegacyHTTPAccount(t *testing.T, password string) string {
 	t.Helper()
 	authDir := t.TempDir()
 	legacy := credential{Username: "admin", Salt: randomBytes(16)}
-	legacy.Hash = passwordHash(accountHTTPLegacyPassword, legacy.Salt)
+	legacy.Hash = passwordHash(password, legacy.Salt)
 	body, err := json.Marshal(legacy)
 	if err != nil {
 		t.Fatal(err)
@@ -196,7 +196,7 @@ type unreadableAccountProxyBody struct{}
 func (unreadableAccountProxyBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
 func TestAccountsHTTPFlow(t *testing.T) {
-	authDir := seedLegacyHTTPAccount(t)
+	authDir := seedLegacyHTTPAccount(t, accountHTTPLegacyPassword)
 	anonymous := accountHTTPClient{handler: newWebServer(authDir).handler()}
 	anonymous.call(t, http.MethodGet, "/api/v1/session", nil, http.StatusUnauthorized)
 	anonymous.call(t, http.MethodGet, "/api/v1/accounts", nil, http.StatusUnauthorized)
@@ -205,7 +205,7 @@ func TestAccountsHTTPFlow(t *testing.T) {
 	legacy.checkList(t, admin)
 
 	operatorName := "ops.1-_" + strings.Repeat("ж", 57)
-	operatorPassword := strings.Repeat("Ж", 14)
+	operatorPassword := strings.Repeat("Ж", 8)
 	operator := legacy.create(t, operatorName, operatorPassword, "administrator")
 	secondAdmin, loggedInOperator := anonymous.login(t, operatorName, operatorPassword, "administrator")
 	if operator != loggedInOperator {
@@ -270,8 +270,8 @@ func TestAccountsHTTPFlow(t *testing.T) {
 	mod.checkSession(t, moderator)
 
 	otherAdminSession, _ := anonymous.login(t, admin.Username, accountHTTPLegacyPassword, admin.Role)
-	const resetPassword = "reset admin passphrase"
-	secondAdmin.reject(t, http.MethodPut, accountHTTPResetPath(admin), map[string]string{"password": strings.Repeat("Ж", 13)})
+	resetPassword := strings.Repeat("界", 8)
+	secondAdmin.reject(t, http.MethodPut, accountHTTPResetPath(admin), map[string]string{"password": strings.Repeat("Ж", 7)})
 	otherAdminSession.checkSession(t, admin)
 	secondAdmin.call(t, http.MethodPut, accountHTTPResetPath(admin), map[string]string{"password": resetPassword}, http.StatusOK)
 	legacy.call(t, http.MethodGet, "/api/v1/session", nil, http.StatusUnauthorized)
@@ -284,7 +284,11 @@ func TestAccountsHTTPFlow(t *testing.T) {
 	legacy, _ = anonymous.login(t, admin.Username, resetPassword, admin.Role)
 	legacy.checkSession(t, admin)
 
-	const newModeratorPassword = "new moderator passphrase"
+	newModeratorPassword := strings.Repeat("Н", 8)
+	mod.reject(t, http.MethodPut, "/api/v1/password", map[string]string{
+		"currentPassword": moderatorPassword, "password": strings.Repeat("Н", 7),
+	})
+	mod.checkSession(t, moderator)
 	mod.call(t, http.MethodPut, "/api/v1/password", map[string]string{
 		"currentPassword": moderatorPassword, "password": newModeratorPassword,
 	}, http.StatusOK)
@@ -304,7 +308,7 @@ func TestAccountsHTTPFlow(t *testing.T) {
 }
 
 func TestAccountsHTTPValidation(t *testing.T) {
-	anonymous := accountHTTPClient{handler: newWebServer(seedLegacyHTTPAccount(t)).handler()}
+	anonymous := accountHTTPClient{handler: newWebServer(seedLegacyHTTPAccount(t, accountHTTPLegacyPassword)).handler()}
 	admin, adminAccount := anonymous.login(t, "admin", accountHTTPLegacyPassword, "administrator")
 	for _, tc := range []struct{ name, username, role, password string }{
 		{"empty username", "", "moderator", accountHTTPLegacyPassword},
@@ -314,7 +318,7 @@ func TestAccountsHTTPValidation(t *testing.T) {
 		{"case-insensitive duplicate", "ADMIN", "moderator", accountHTTPLegacyPassword},
 		{"missing role", "new-user", "", accountHTTPLegacyPassword},
 		{"unknown role", "new-user", "owner", accountHTTPLegacyPassword},
-		{"short password in runes", "new-user", "moderator", strings.Repeat("Ж", 13)},
+		{"short password in runes", "new-user", "moderator", strings.Repeat("Ж", 7)},
 		{"long password in runes", "new-user", "moderator", strings.Repeat("界", 257)},
 		{"newline in password", "new-user", "moderator", "sample account\npassphrase"},
 	} {

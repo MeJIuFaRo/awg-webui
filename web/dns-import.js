@@ -29,7 +29,7 @@
       </div>
       <div class="field source-url">
         <label for="${id}-url">${urlLabel}</label>
-        <input id="${id}-url" name="url" type="url" value="${esc(item?.url || '')}" placeholder="https://example.com/${example}" required>
+        <sakuga-input id="${id}-url" name="url" type="url" value="${esc(item?.url || '')}" placeholder="https://example.com/${example}" required></sakuga-input>
         <small>Публичная ссылка HTTP или HTTPS. Файл UTF-8 до ${limit} МиБ.</small>
       </div>
       <div class="field source-file" hidden>
@@ -38,7 +38,7 @@
       </div>
       ${editor ? `<div class="field source-text" hidden>
         <label for="list-text">Домены, hosts или правила AdGuard</label>
-        <textarea id="list-text" name="text" placeholder="example.com&#10;ads.example.org"></textarea>
+        <sakuga-input multiline id="list-text" name="text" placeholder="example.com&#10;ads.example.org"></sakuga-input>
         <small>${item ? 'Сохранённый текст недоступен для просмотра. Введите новый текст для замены или оставьте поле пустым, чтобы сохранить текущий список.' : 'По одной записи в строке.'}</small>
       </div>` : `<small class="help">Один маршрут на строку. Разделяйте домен и адреса пробелами или табуляцией. Комментарии начинайте с #. Также можно загрузить JSON-массив с полями domain и upstreams.</small>`}`;
   }
@@ -62,7 +62,7 @@
         const field = form.querySelector('.source-' + option.value);
         field.hidden = option.value !== select.value;
         // Exclude the hidden URL from native validity checks and FormData.
-        for (const control of field.querySelectorAll('input,textarea')) control.disabled = field.hidden;
+        for (const control of field.querySelectorAll('sakuga-input')) control.disabled = field.hidden;
         if (event && !field.hidden) motion.enter(field);
       }
     }
@@ -186,7 +186,7 @@
     showModal(item ? 'Изменить список' : 'Добавить список', 'Поддерживаются URL, текстовый файл и ручной ввод.', `
       <div class="field">
         <label for="list-name">Название</label>
-        <input id="list-name" name="name" value="${esc(item?.name || '')}" maxlength="120" required placeholder="Например, Реклама">
+        <sakuga-input id="list-name" name="name" value="${esc(item?.name || '')}" maxlength="120" required placeholder="Например, Реклама"></sakuga-input>
       </div>
       ${sources(list, item, esc)}`, async form => {
       const name = form.elements.name.value.trim();

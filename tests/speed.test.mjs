@@ -1,11 +1,36 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {runInNewContext} from 'node:vm';
+import {runInNewContext,Script} from 'node:vm';
 
 const source = readFileSync(new URL('../web/speed.js', import.meta.url), 'utf8');
+const dialScript = new Script(readFileSync(new URL('../web/vendor/dial.js',import.meta.url),'utf8'));
 const MiB = 1024 * 1024;
 const phaseMs = 7000;
+
+// Exercise the real dial, its spring and its frame subscription. No canvas
+// drawing or wall-clock timers are needed to inspect the SVG and its red arc.
+function speedDial(){
+  const window={};
+  let Dial;
+  const node=()=>({
+    style:{},classList:{add(key){this[key]=true;},remove(key){this[key]=false;},toggle(){}},
+    setAttribute(key,value){this[key]=value;},addEventListener(){},
+    getBoundingClientRect:()=>({left:0,top:0,width:176,height:148}),
+    getContext:()=>({translate(){},stroke(){},fill(){}})
+  });
+  dialScript.runInNewContext({
+    window,HTMLElement:class{attachShadow(){return {};}},
+    document:{head:{append(){}},createElement:node,visibilityState:'visible'},
+    customElements:{get(){},define(_,C){Dial=C;}},
+    matchMedia:()=>({matches:true}),performance:{now:()=>0},requestAnimationFrame(){},
+    addEventListener(){},scrollX:0,scrollY:0,Path2D:class{}
+  });
+  const dial=new Dial();
+  dial.$=node;dial.$$=()=>[];dial.backLayer=()=>null;dial.emit=()=>{};
+  dial.connectedCallback();
+  return {dial,fx:window.SakugaFX};
+}
 
 // Simulate data transfers and animation frames separately so a stalled
 // download or an unacknowledged POST can be tested without real timers.
@@ -65,8 +90,12 @@ function meter(bytesPerMs, pingMs=0) {
   const control = link.control = new Speed();
   control.current={};
   control.limit={};
-  control.gauge={setAttribute(key,value){this[key]=value;}};
-  control.dial={value:0.4};
+  control.mid={};
+  control.gauge={setAttribute(key,value){this[key]=value;},toggleAttribute(key,on){this[key]=on;}};
+  const {dial,fx}=speedDial();
+  control.dial=dial;
+  control.dialPaused=false;
+  link.fx=fx;
   control.progress={
     value:0,
     set(value,instant){assert.equal(instant,true);this.value=value;},
@@ -95,7 +124,7 @@ for(const phase of ['download','upload']) {
     assert.equal(link.elapsed(),phaseMs);
     assert.ok(link.bytes>0 && link.bytes<=8*phaseMs);
     assert.equal(value,link.bytes*8/(phaseMs*1000));
-    assert.equal(link.control.limit.textContent,'0,1');
+    assert.equal(link.control.limit.textContent,'0,2');
     assert.ok(link.control.dial.value>0);
   });
   test(phase+' cancellation is not a successful timeout',async()=>{
@@ -155,16 +184,44 @@ test('only the dial is rounded to a 0.1 step, while the meter reports Mbps',()=>
   assert.equal(control.gauge['aria-valuemax'],'200');
   assert.equal(control.gauge['aria-valuetext'],'Приём: 144,38 Мбит/с');
 });
-test('completed readings keep the needle still across the full range of link speeds',()=>{
-  const {control}=meter(1000);
-  for(const mbps of [0.00936,0.064,1.27,37.5,50,80,100,144.38,2000,9800]){
+test('only speeds above 100 Mbps enter the red sector, including during spring overshoot',()=>{
+  const {control,fx}=meter(1000);
+  const {dial}=control;
+  const angle=()=>Number(dial.ptr.transform.match(/rotate\(([-.\d]+)\)/)[1]);
+  const rates=[0,90,100,100.001,99.999,200,90,198,100,0,101,9800,100.01,99,0.064,1.27,50,80,144.38,201,400,401,2000,0];
+  // Both the actual 150 ms sample cadence and long enough for a full overshoot.
+  for(const frames of [9,60])for(const mbps of rates){
+    control.live(mbps,'Приём');
+    const red=mbps>100;
+    assert.equal(control.gauge['data-redline'],red);
+    assert.equal(dial.arcRed.classList.show,red);
+    assert.equal(dial.value>1,red);
+    if(mbps>=10)assert.equal(control.mid.textContent,'100');
+    assert.ok(Number(control.gauge['aria-valuemax'])>=mbps);
+    assert.equal(Number(control.gauge['aria-valuenow']),mbps);
+    if(mbps===100.001)assert.equal(control.current.textContent,'>100');
+    for(let i=0;i<frames;i++){
+      assert.equal(angle()>0,red,`speed ${mbps}, frame ${i}, angle ${angle()}`);
+      fx.advance(1/60);
+    }
+  }
+});
+test('completed readings stay still on the correct side while the shared clock advances',()=>{
+  const {control,fx}=meter(1000);
+  const {dial}=control;
+  for(const mbps of [0.00936,0.064,1.27,37.5,50,80,100,100.001,144.38,2000,9800]){
     control.resetGauge('Измерение отдачи');
     control.live(mbps,'Отдача');
     control.live(mbps,'Отдача',true);
-    const cap=Number(control.gauge['aria-valuemax']);
+    const angle=dial.ptr.transform;
+    const start=fx.now,local=dial._t;
+    for(let i=0;i<120;i++)fx.advance(1/60);
+    assert.ok(fx.now>start);
+    assert.equal(dial._t,local);
+    assert.equal(dial.ptr.transform,angle);
+    assert.equal(dial.arcRed.classList.show,mbps>100);
     assert.equal(Number(control.gauge['aria-valuenow']),mbps);
-    assert.equal(control.dial.value,Math.round(mbps/cap*20)/10);
-    assert.ok(control.dial.value>0&&control.dial.value<=0.7);
+    assert.ok(dial.value>0);
   }
 });
 for(const cancel of [false,true]) {
@@ -199,7 +256,7 @@ for(const cancel of [false,true]) {
     assert.equal(control.phase.textContent,cancel?'Проверка отменена':'Скорость отдачи');
     assert.equal(control.gauge['aria-valuetext'],cancel?'Проверка отменена':'Отдача: 79,68 Мбит/с');
     assert.equal(control.gauge['aria-valuenow'],cancel?'0':'79.68');
-    assert.equal(control.dial.value,cancel?0:0.4);
+    assert.equal(control.dial.value,cancel?0:0.8);
     assert.equal(control.progress.value,cancel?0:1);
     assert.equal(control.current.textContent,cancel?'—':'79,68');
     if(!cancel)assert.match(control.message.textContent,/Проверка завершена/);

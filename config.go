@@ -130,7 +130,7 @@ func atomicWrite(file string, data []byte, mode os.FileMode) error {
 	return os.Rename(tmp, file)
 }
 
-func numeric(key string, d, lo, hi int) (int, error) {
+func numeric(env func(string, string) string, key string, d, lo, hi int) (int, error) {
 	i, err := strconv.Atoi(env(key, strconv.Itoa(d)))
 	if err != nil || i < lo || i > hi {
 		return 0, fmt.Errorf("%s must be between %d and %d", key, lo, hi)
@@ -161,22 +161,28 @@ var common = []field{
 }
 
 func loadConfig(host string, defaults map[string]string) (config, error) {
+	return parseConfig(host, defaults, env)
+}
+
+// Configuration from an archive is subject to the same constraints as .env.
+// Never modify the process environment while validating an upload.
+func parseConfig(host string, defaults map[string]string, env func(string, string) string) (config, error) {
 	c := config{Host: host, Subnet: env("AWG_SUBNET", "10.8.1.0/24"), DNS: env("AWG_DNS", "172.29.172.254"), Allowed: env("AWG_ALLOWED_IPS", "0.0.0.0/0,::/0"), Keepalive: env("AWG_PERSISTENT_KEEPALIVE", "25-35"), Cascade: strings.ToLower(env("AWG_CASCADE_ENDPOINT", "")), Params: map[string]string{}}
 	var e error
 	if !validHost(host) || (c.Cascade != "" && !validHost(c.Cascade)) {
 		return c, errors.New("invalid public endpoint")
 	}
-	if c.Port, e = numeric("AWG_PORT", 55424, 1, 65535); e != nil {
+	if c.Port, e = numeric(env, "AWG_PORT", 55424, 1, 65535); e != nil {
 		return c, e
 	}
 	if c.Port == 1053 {
 		return c, errors.New("port 1053 is reserved for DNS")
 	}
-	if c.MTU, e = numeric("AWG_MTU", 1280, 576, 9000); e != nil {
+	if c.MTU, e = numeric(env, "AWG_MTU", 1280, 576, 9000); e != nil {
 		return c, e
 	}
 	if env("AWG_CASCADE_PORT", "") != "" {
-		if c.CascadePort, e = numeric("AWG_CASCADE_PORT", 0, 1, 65535); e != nil {
+		if c.CascadePort, e = numeric(env, "AWG_CASCADE_PORT", 0, 1, 65535); e != nil {
 			return c, e
 		}
 	}
@@ -267,7 +273,10 @@ func loadConfig(host string, defaults map[string]string) (config, error) {
 }
 
 func defaultsFile() (map[string]string, error) {
-	path := "/secret/defaults.json"
+	return defaultsAt("/secret/defaults.json")
+}
+
+func defaultsAt(path string) (map[string]string, error) {
 	b, e := os.ReadFile(path)
 	if os.IsNotExist(e) {
 		priv, pub := keyPair()
@@ -276,7 +285,7 @@ func defaultsFile() (map[string]string, error) {
 		if e != nil {
 			return nil, e
 		}
-		d := map[string]string{"Jc": strconv.Itoa(4 + int(n.Int64())), "HeaderProtectionKey": h, "private": priv, "public": pub, "master": base64.StdEncoding.EncodeToString(randomBytes(32))}
+		d := map[string]string{"Jc": strconv.Itoa(4 + int(n.Int64())), "HeaderProtectionKey": h, "private": priv, "public": pub}
 		b, _ = json.Marshal(d)
 		return d, atomicWrite(path, b, 0600)
 	}
@@ -284,7 +293,9 @@ func defaultsFile() (map[string]string, error) {
 		return nil, e
 	}
 	var d map[string]string
-	if json.Unmarshal(b, &d) != nil || d["master"] == "" || d["private"] == "" || d["public"] == "" || d["HeaderProtectionKey"] == "" || d["Jc"] == "" {
+	// Older installations may still need master to migrate their clients.
+	// Do not rewrite an existing identity file during startup.
+	if json.Unmarshal(b, &d) != nil || d["private"] == "" || d["public"] == "" || d["HeaderProtectionKey"] == "" || d["Jc"] == "" {
 		return nil, errors.New("corrupt identity store")
 	}
 	return d, nil
