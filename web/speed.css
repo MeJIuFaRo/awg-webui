@@ -14,7 +14,7 @@ awg-speed .speed-dial-track{fill:none;stroke:var(--speed-line);stroke-width:8;st
 awg-speed .speed-dial-progress{fill:none;stroke:var(--speed-accent);stroke-width:8;stroke-linecap:round}
 awg-speed .speed-dial-ticks line{stroke:var(--speed-ink);stroke-linecap:round}
 awg-speed .speed-dial-ticks .major{stroke-width:2.4}awg-speed .speed-dial-ticks .minor{stroke-width:1.25;opacity:.65}
-awg-speed .speed-dial-labels{fill:var(--speed-muted);font:700 8px/1 Inter,"Segoe UI",sans-serif;stroke:none}
+awg-speed .speed-dial-labels{fill:var(--speed-muted);font:700 8px/1 var(--font-body);stroke:none}
 awg-speed .speed-dial-needle{fill:var(--speed-accent);stroke:var(--speed-ink);stroke-width:1.2;stroke-linejoin:round}
 awg-speed .speed-dial-hub{fill:var(--speed-ink)}awg-speed .speed-dial-center{fill:#f091bb}
 awg-speed .speed-reading{display:flex;align-items:baseline;justify-content:center;gap:5px;margin-top:-3px;color:var(--speed-accent);font-variant-numeric:tabular-nums}
@@ -32,7 +32,7 @@ awg-speed .speed-bottom{display:flex;align-items:center;justify-content:space-be
 awg-speed .speed-note{display:flex;align-items:flex-start;gap:7px;min-width:0;color:var(--speed-muted);font-size:10px;line-height:1.45}
 awg-speed .speed-note>span:first-child{color:var(--speed-accent);font-size:14px;line-height:1}
 awg-speed .speed-note b{color:var(--speed-ink)}awg-speed .speed-actions{flex:none}
-awg-speed .speed-start::part(button){padding:12px 15px;border:1px solid var(--speed-line);border-radius:9px;background:var(--surface,#fff);color:var(--speed-ink);box-shadow:none;font:750 11px/1.1 Inter,"Segoe UI",sans-serif;letter-spacing:0;white-space:nowrap}
+awg-speed .speed-start::part(button){padding:12px 15px;border:1px solid var(--speed-line);border-radius:9px;background:var(--surface,#fff);color:var(--speed-ink);box-shadow:none;font:750 11px/1.1 var(--font-heading);letter-spacing:0;white-space:nowrap}
 awg-speed .speed-cancel{min-height:38px;padding:0 12px;font-size:11px}
 awg-speed .speed-message{min-height:1.4em;margin:10px 0 0;color:var(--speed-muted);font-size:10px;line-height:1.45;overflow-wrap:anywhere}
 awg-speed .speed-message.error{color:var(--red,#cb6469)}

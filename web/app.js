@@ -7,7 +7,7 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;',
 const icon = name => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
 const view = $('#view'), modal = $('#modal');
 const motion = window.AWGMotion;
-const state = {status:null,dns:null,page:'overview',dnsTab:'lists',timer:null,search:'',busy:false};
+const state = {status:null,dns:null,page:'overview',dnsTab:'lists',timer:null,search:'',busy:null,client:null};
 const titles={overview:'Обзор',clients:'Клиенты',dns:'DNS-фильтр',settings:'Настройки'};
 
 function toast(message,error=false){const n=document.createElement('div');n.className=`toast${error?' error':''}`;n.textContent=message;$('#toasts').append(n);motion.notice(n,error);}
@@ -39,6 +39,10 @@ try{setTheme(localStorage.getItem('awg-theme')||(matchMedia('(prefers-color-sche
 $('#theme').addEventListener('click',()=>setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark'));
 
 function showLogin(message=''){
+  statusVersion++;
+  state.client = null;
+  state.search = '';
+  view.replaceChildren();
   clearInterval(state.timer);state.timer=null;state.status=null;state.dns=null;AWGTraffic.reset();
   if(modal.open)modal.close();$('#loading').hidden=true;$('#app').hidden=true;$('#login').hidden=false;
   $('#login').innerHTML=`<div class="login-card"><div class="brand"><span class="brand-mark"><span></span><i></i></span><span class="brand-copy"><strong>AWG<span>.</span></strong><small>CONTROL PLANE</small></span></div><h1>С возвращением</h1><p>Войдите, чтобы управлять своей приватной сетью.</p><form id="login-form" class="form-grid"><div class="field"><label for="username">Имя пользователя</label><input id="username" name="username" autocomplete="username" required autofocus></div><div class="field"><label for="password">Пароль</label><input id="password" name="password" type="password" autocomplete="current-password" required></div><div class="form-error" role="alert">${esc(message)}</div><button class="button full" type="submit">Войти в панель ${icon('chevron')}</button></form></div><div class="login-footer"><span>✳</span> &nbsp;ВАША СЕТЬ. ВАШИ ПРАВИЛА.</div>`;
@@ -65,19 +69,58 @@ try { setScale(Number(localStorage.getItem('awg-scale')), false); } catch { setS
 $('#scale-down').addEventListener('click',()=>setScale(scale-10));
 $('#scale-up').addEventListener('click',()=>setScale(scale+10));
 $('#scale-reset').addEventListener('click',()=>setScale(100));
-async function poll(){if(state.busy)return;state.busy=true;try{const data=await api('/status');state.status=data;$('#offline').hidden=true;updateChrome();if(state.page==='overview'){updateOverview();AWGTraffic.refresh(api);}if(state.page==='clients')updateClientStats();if(state.page==='settings')updateSettings();}catch(err){if(!$('#app').hidden)$('#offline').hidden=false;}finally{state.busy=false;}}
+let statusVersion = 0;
+async function poll() {
+  if (state.busy) return state.busy;
+  const version = statusVersion;
+  state.busy = (async () => {
+    try {
+      const data = await api('/status');
+      if (version !== statusVersion || !state.status) return false;
+      state.status = data;
+      $('#offline').hidden = true;
+      updateChrome();
+      if (state.page === 'overview') { updateOverview(); AWGTraffic.refresh(api); }
+      if (state.page === 'clients') {
+        updateClientStats();
+        if (state.client && $('#peer-detail')) AWGTraffic.refresh(api);
+      }
+      if (state.page === 'settings') updateSettings();
+      return true;
+    } catch {
+      if (!$('#app').hidden) $('#offline').hidden = false;
+      return false;
+    } finally { state.busy = null; }
+  })();
+  return state.busy;
+}
 function updateChrome(){const s=state.status;if(!s)return;$('#nav-count').textContent=number((s.clients||[]).length);const h=$('#top-health');h.innerHTML=`<span class="status-dot ${s.healthy?'good':'bad'}"></span><span>${s.healthy?'Сервер работает':'Нет соединения'}</span>`;}
-function navigate(){const page=location.hash.slice(1).split('?')[0];state.page=titles[page]?page:'overview';$$('[data-nav]').forEach(n=>n.classList.toggle('active',n.dataset.nav===state.page));$('#top-title').textContent=titles[state.page];if(state.page==='dns'){renderDNSLoading();loadDNS();}else render();window.scrollTo(0,0);motion.enter(view,10);}
+function navigate() {
+  if (!state.status) return;
+  const [page, query] = location.hash.slice(1).split('?');
+  const previous = state.client;
+  state.page = Object.hasOwn(titles, page) ? page : 'overview';
+  state.client = state.page === 'clients' ? new URLSearchParams(query).get('client') || null : null;
+  if (previous !== state.client) AWGTraffic.reset(state.client);
+  $$('[data-nav]').forEach(n => n.classList.toggle('active', n.dataset.nav === state.page));
+  $('#top-title').textContent = titles[state.page];
+  if (state.page === 'dns') { renderDNSLoading(); loadDNS(); } else render();
+  window.scrollTo(0,0);
+  if (state.client) $('.peer-back').focus({preventScroll:true});
+  if (previous && state.page === 'clients' && !state.client) {
+    const link = $$('.peer-link').find(el => el.dataset.client === previous);
+    (link || $('#client-search')).focus({preventScroll:true});
+    link?.scrollIntoView({block:'nearest'});
+  }
+  motion.enter(view,10);
+}
 window.addEventListener('hashchange',navigate);
 function render(){if(!state.status)return;if(state.page==='overview')renderOverview();if(state.page==='clients')renderClients();if(state.page==='settings')renderSettings();}
 
-function miniClients(){const clients=(state.status.clients||[]).slice(0,4);return clients.length?clients.map(c=>`<div class="mini-client"><span class="avatar">${esc(initials(c.name))}</span><div class="client-ident"><strong>${esc(c.name)}</strong><small>${esc(c.ip||'—')}</small></div><span class="client-state ${online(c)?'good':''}"><span class="status-dot ${online(c)?'good':''}"></span>${statusText(c)}</span></div>`).join(''):'<div class="empty"><strong>Пока нет клиентов</strong>Создайте первый профиль для подключения.</div>';}
-function renderOverview(){
-  view.innerHTML=head('ВАША ПРИВАТНАЯ СЕТЬ','Всё под контролем','Обзор состояния сети и активности в одном месте.',primary('create-client','Добавить клиента'))+`
-    <div class="cards summary-grid" id="summary"></div>
-    <div class="overview-grid"><section class="card panel traffic-panel">
+function trafficPanel(peer=false) {
+  return `<section class="card panel traffic-panel">
       <div class="panel-head">
-        <div><h2>Трафик в реальном времени</h2><p>Скорость VPN на сервере · обновление каждые 6 секунд</p></div>
+        <div><h2>${peer?'Трафик клиента':'Трафик в реальном времени'}</h2><p>${peer?'Со стороны VPN-сервера · каждые 6 секунд':'Скорость VPN на сервере · обновление каждые 6 секунд'}</p></div>
         <div class="chart-legend">
           <div><span><i class="legend-dot"></i>Приём</span><strong id="rate-rx">—</strong></div>
           <div><span><i class="legend-dot pink"></i>Передача</span><strong id="rate-tx">—</strong></div>
@@ -105,17 +148,180 @@ function renderOverview(){
         <div><small>↑ Отправлено всего</small><strong id="traffic-tx">—</strong></div>
         <div><small>Сумма скоростей</small><strong id="traffic-rate">—</strong></div>
       </div>
-    </section>
-    <section class="card panel signal-card"><div class="panel-head"><div><h2>Состояние сервера</h2><p>Ваша точка доступа</p></div><span class="tiny-label">LIVE</span></div><div class="status-orb">${icon('shield')}</div><div class="connection-title" id="connection-title">—</div><div class="connection-sub" id="connection-sub">—</div><div class="detail-list" id="connection-details"></div></section></div>
-    <div class="section-heading"><div><h2>Клиенты сети</h2><p>Последнее состояние ваших подключений</p></div><a class="text-link" href="#clients">Все клиенты →</a></div><div class="card" id="mini-clients"></div>`;
+    </section>`;
+}
+function renderOverview(){
+  view.innerHTML=head('ВАША ПРИВАТНАЯ СЕТЬ','Всё под контролем','Обзор состояния сети и активности в одном месте.',primary('create-client','Добавить клиента'))+`
+    <div class="cards summary-grid" id="summary"></div>
+    <div class="overview-grid">${trafficPanel()}
+    <section class="card panel signal-card"><div class="panel-head"><div><h2>Состояние сервера</h2><p>Ваша точка доступа</p></div><span class="tiny-label">LIVE</span></div><div class="status-orb">${icon('shield')}</div><div class="connection-title" id="connection-title">—</div><div class="connection-sub" id="connection-sub">—</div><div class="detail-list" id="connection-details"></div></section></div>`;
   updateOverview();AWGTraffic.mount();AWGTraffic.refresh(api);
 }
 function updateOverview(){const s=state.status;if(!s||!$('#summary'))return;const clients=s.clients||[],active=clients.filter(online).length;$('#summary').innerHTML=metric('Состояние',s.healthy?'В сети':'Недоступен',`<span class="status-dot ${s.healthy?'good':'bad'}"></span> ${s.healthy?'Сервер отвечает':'Проверьте сервер'}`,'activity')+metric('Клиенты',number(clients.length),`<span class="up">${number(active)} в сети</span> · всего ${number(clients.length)}`,'users')+metric('Получено',bytes(s.rx),'Входящий трафик','arrow-down')+metric('Отправлено',bytes(s.tx),'Исходящий трафик','arrow-up');
-  $('#traffic-rx').textContent=bytes(s.rx);$('#traffic-tx').textContent=bytes(s.tx);$('#connection-title').textContent=s.healthy?'Соединение активно':'Нет соединения';$('#connection-sub').textContent=s.healthy?'Сервер готов к работе':'Проверьте состояние сервера';$('#connection-details').innerHTML=`<div class="detail-row"><span>Адрес</span><strong>${esc(s.host||'—')}${s.port?':'+esc(s.port):''}</strong></div><div class="detail-row"><span>Время работы</span><strong>${duration(s.uptime)}</strong></div><div class="detail-row"><span>Версия</span><strong>${esc(s.version||'—')}</strong></div>`;$('#mini-clients').innerHTML=miniClients();}
-function clientCard(c){return `<article class="client-row" data-client="${esc(c.id)}"><div class="client-main"><span class="avatar">${esc(initials(c.name))}</span><div class="client-ident"><strong>${esc(c.name)}</strong><small>${esc(c.ip||'—')}</small></div></div><div class="client-col handshake-col"><small>Состояние</small><strong data-client-state="${esc(c.id)}">${statusText(c)}</strong></div><div class="client-col traffic-col"><small>Получено / отправлено</small><strong data-client-traffic="${esc(c.id)}">${bytes(c.rx)} / ${bytes(c.tx)}</strong></div><div class="client-col toggles-col"><div class="toggle-group">${toggleHTML(`VPN: ${c.name}`,c.enabled,'client-enabled',c.id)}<span class="toggle-label">VPN<br><b>${c.enabled?'Включён':'Отключён'}</b></span></div><div class="toggle-group">${toggleHTML(`DNS-фильтр: ${c.name}`,c.filter,'client-filter',c.id)}<span class="toggle-label">DNS<br><b>${c.filter?'Фильтр вкл.':'Фильтр выкл.'}</b></span></div><div class="toggle-group">${toggleHTML(`WARP: ${c.name}`,c.warp!==false,'client-warp',c.id)}<span class="toggle-label">WARP<br><b>${c.warp!==false?'Включён':'Напрямую'}</b></span></div></div><div class="client-actions"><button class="small-button" data-action="profile" data-id="${esc(c.id)}" aria-label="Профиль: ${esc(c.name)}" title="Профиль">${icon('qr')}</button><button class="small-button" data-action="edit-client" data-id="${esc(c.id)}" aria-label="Переименовать: ${esc(c.name)}" title="Переименовать">${icon('edit')}</button><button class="small-button" data-action="rotate-client" data-id="${esc(c.id)}" aria-label="Обновить ключи: ${esc(c.name)}" title="Обновить ключи">${icon('refresh')}</button><button class="small-button danger" data-action="delete-client" data-id="${esc(c.id)}" aria-label="Удалить: ${esc(c.name)}" title="Удалить">${icon('trash')}</button></div></article>`;}
-function renderClients(){const all=state.status.clients||[],active=all.filter(online).length;view.innerHTML=head('УПРАВЛЕНИЕ ДОСТУПОМ','Клиенты','Профили устройств и их доступ к вашей сети.',primary('create-client','Добавить клиента'))+`<div class="stats-strip"><div class="card compact-metric"><small>ВСЕГО КЛИЕНТОВ</small><strong>${number(all.length)}</strong></div><div class="card compact-metric"><small>СЕЙЧАС В СЕТИ</small><strong>${number(active)}</strong></div><div class="card compact-metric"><small>DNS-ФИЛЬТР</small><strong>${number(all.filter(c=>c.filter).length)}</strong></div></div><div class="toolbar"><div class="search-wrap">${icon('search')}<input id="client-search" type="search" placeholder="Поиск по имени или IP" value="${esc(state.search)}" aria-label="Поиск клиентов"></div><span class="tiny-label" id="client-found"></span></div><div class="card client-list" id="client-list"></div>`;$('#client-search').addEventListener('input',e=>{state.search=e.target.value;renderClientRows();});renderClientRows();}
-function renderClientRows(){const q=state.search.trim().toLocaleLowerCase('ru-RU'),all=state.status.clients||[],filtered=all.filter(c=>`${c.name} ${c.ip}`.toLocaleLowerCase('ru-RU').includes(q));$('#client-found').textContent=`${number(filtered.length)} ИЗ ${number(all.length)}`;$('#client-list').innerHTML=filtered.length?filtered.map(clientCard).join(''):`<div class="empty"><strong>${q?'Ничего не найдено':'Клиентов пока нет'}</strong>${q?'Попробуйте изменить запрос.':'Создайте профиль, чтобы подключить устройство.'}</div>`;}
-function updateClientStats(){for(const c of state.status.clients||[]){const node=$$('[data-client-state]').find(n=>n.dataset.clientState===String(c.id));if(node)node.textContent=statusText(c);const traffic=$$('[data-client-traffic]').find(n=>n.dataset.clientTraffic===String(c.id));if(traffic)traffic.textContent=`${bytes(c.rx)} / ${bytes(c.tx)}`;}}
+  $('#traffic-rx').textContent=bytes(s.rx);$('#traffic-tx').textContent=bytes(s.tx);$('#connection-title').textContent=s.healthy?'Соединение активно':'Нет соединения';$('#connection-sub').textContent=s.healthy?'Сервер готов к работе':'Проверьте состояние сервера';$('#connection-details').innerHTML=`<div class="detail-row"><span>Адрес</span><strong>${esc(s.host||'—')}${s.port?':'+esc(s.port):''}</strong></div><div class="detail-row"><span>Время работы</span><strong>${duration(s.uptime)}</strong></div><div class="detail-row"><span>Версия</span><strong>${esc(s.version||'—')}</strong></div>`;}
+function peerBadge(c) {
+  return `<span class="peer-badge ${online(c)?'connected':c.enabled?'':'disabled'}">
+    <i class="status-dot ${online(c)?'good':''}"></i>${statusText(c)}</span>`;
+}
+
+function peerLink(c) {
+  return `<a class="peer-link" draggable="false" href="#clients?client=${encodeURIComponent(c.id)}" data-client="${esc(c.id)}">
+    <span class="avatar" aria-hidden="true">${esc(initials(c.name))}</span>
+    <span class="peer-name"><strong>${esc(c.name)}</strong><small>${esc(c.ip || '—')}</small></span>
+    ${peerBadge(c)}
+    <span class="peer-volume"><span>${icon('arrow-down')}<span class="sr-only">Получено</span><span class="peer-rx">${bytes(c.rx)}</span></span>
+      <span>${icon('arrow-up')}<span class="sr-only">Отправлено</span><span class="peer-tx">${bytes(c.tx)}</span></span></span>
+    ${icon('chevron')}
+  </a>`;
+}
+
+function renderClients() {
+  if (state.client) { renderPeer(); return; }
+  view.innerHTML = head('УПРАВЛЕНИЕ ДОСТУПОМ', 'Клиенты', 'Выберите устройство, чтобы посмотреть трафик и изменить настройки.', primary('create-client','Добавить клиента')) + `
+    <div class="stats-strip peer-stats">
+      <div class="card compact-metric"><small>Всего</small><strong id="peers-total"></strong></div>
+      <div class="card compact-metric"><small>В сети</small><strong id="peers-online"></strong></div>
+      <div class="card compact-metric"><small>DNS-фильтр</small><strong id="peers-filtered"></strong></div>
+    </div>
+    <sakuga-pull-refresh>
+      <div class="peer-toolbar" slot="toolbar">
+        <div class="search-wrap">${icon('search')}<input id="client-search" type="search" placeholder="Поиск по имени или IP" value="${esc(state.search)}" aria-label="Поиск клиентов"></div>
+        <span class="tiny-label" id="client-found" role="status"></span>
+      </div>
+      <div id="client-list"></div>
+    </sakuga-pull-refresh>`;
+  $('#client-search').addEventListener('input', e => {
+    state.search = e.target.value;
+    renderClientRows();
+  });
+  const feed = $('sakuga-pull-refresh');
+  feed.addEventListener('refresh', async () => {
+    const ok = await poll();
+    if (feed.isConnected) feed.complete(ok);
+  });
+  updateClientStats();
+}
+
+function renderClientRows() {
+  const q = state.search.trim().toLocaleLowerCase('ru-RU');
+  const all = state.status.clients || [];
+  const filtered = all.filter(c => `${c.name} ${c.ip} ${c.endpointIp || ''}`.toLocaleLowerCase('ru-RU').includes(q));
+  const found = `${number(filtered.length)} из ${number(all.length)}`;
+  if ($('#client-found').textContent !== found) $('#client-found').textContent = found;
+  const root = $('#client-list');
+  // Keep the link under the pointer (or keyboard focus) while counters tick.
+  const rows = $$('.peer-link', root);
+  if (filtered.length && rows.length === filtered.length &&
+      filtered.every((c,i) => rows[i].dataset.client === String(c.id))) {
+    filtered.forEach((c,i) => {
+      const link = rows[i];
+      $('.avatar',link).textContent = initials(c.name);
+      $('.peer-name strong',link).textContent = c.name;
+      $('.peer-name small',link).textContent = c.ip || '—';
+      const badge = $('.peer-badge',link);
+      if (badge.textContent.trim() !== statusText(c)) badge.outerHTML = peerBadge(c);
+      $('.peer-rx',link).textContent = bytes(c.rx);
+      $('.peer-tx',link).textContent = bytes(c.tx);
+    });
+    return;
+  }
+  const focused = document.activeElement?.dataset.client;
+  const markup = filtered.length ? filtered.map(peerLink).join('') :
+    `<div class="empty"><strong>${q?'Ничего не найдено':'Клиентов пока нет'}</strong>${q?'Попробуйте изменить запрос.':'Создайте профиль, чтобы подключить устройство.'}</div>`;
+  root.innerHTML = markup;
+  if (focused) ($$('.peer-link',root).find(n => n.dataset.client === focused) || $('#client-search')).focus({preventScroll:true});
+}
+
+const switches = [
+  ['enabled', 'VPN', 'Доступ к сети', 'Включён', 'Отключён'],
+  ['filter', 'DNS-фильтр', 'Блокировка доменов', 'Включена', 'Отключена'],
+  ['warp', 'WARP', 'Выход в интернет', 'Разрешён', 'Напрямую']
+];
+const backToClients = `<a class="peer-back text-link" href="#clients">${icon('chevron')}Все клиенты</a>`;
+
+function renderPeer() {
+  const c = clientById(state.client);
+  if (!c) {
+    view.innerHTML = backToClients + '<section class="card empty"><strong>Клиент не найден</strong>Возможно, профиль был удалён.</section>';
+    return;
+  }
+  const id = esc(c.id);
+  const action = (name, symbol, label) => `<button type="button" class="button secondary ${name==='delete-client'?'remove-peer':''}" data-action="${name}" data-id="${id}">${icon(symbol)}${label}</button>`;
+  view.innerHTML = backToClients + `
+    <article id="peer-detail">
+      <div class="peer-head">
+        <div class="peer-title"><span class="avatar" aria-hidden="true"></span>
+          <div><h1></h1><div id="peer-status"></div></div>
+        </div>
+        <button type="button" class="button" data-action="profile" data-id="${id}">${icon('qr')}Профиль подключения</button>
+      </div>
+      <dl class="card peer-network">
+        <div><dt>${icon('globe')}<span id="peer-endpoint-label">Внешний IP</span></dt><dd id="peer-endpoint"></dd></div>
+        <div><dt>${icon('shield')}IP в VPN</dt><dd id="peer-ip"></dd></div>
+        <div><dt>${icon('clock')}Последнее рукопожатие</dt><dd id="peer-handshake"></dd></div>
+      </dl>
+      <div class="peer-layout">
+        ${trafficPanel(true)}
+        <section class="card panel peer-controls">
+          <h2>Настройки клиента</h2>
+          ${switches.map(([key,label,description]) => `<div class="toggle-group">
+            <div class="peer-setting"><strong>${label}</strong><span>${description}</span><b></b></div>
+            ${toggleHTML(label+' · '+c.name,key==='warp'?c.warp!==false:c[key],'client-'+key,id)}
+          </div>`).join('')}
+          <p>WARP действует, когда он включён на сервере.</p>
+          <span class="sr-only" id="peer-feedback" role="status"></span>
+        </section>
+      </div>
+      <div class="peer-actions">
+        ${action('edit-client','edit','Переименовать')}
+        ${action('rotate-client','refresh','Обновить ключи')}
+        ${action('delete-client','trash','Удалить клиента')}
+      </div>
+    </article>`;
+  updateClientStats();
+  AWGTraffic.mount();
+  AWGTraffic.refresh(api);
+}
+
+function updateClientStats() {
+  if (!state.status || state.page !== 'clients') return;
+  if (!state.client) {
+    const all = state.status.clients || [];
+    $('#peers-total').textContent = number(all.length);
+    $('#peers-online').textContent = number(all.filter(online).length);
+    $('#peers-filtered').textContent = number(all.filter(c => c.filter).length);
+    renderClientRows();
+    return;
+  }
+  const c = clientById(state.client);
+  if (!c || !$('#peer-detail')) {
+    if (!!c !== !!$('#peer-detail')) {
+      AWGTraffic.reset(state.client);
+      renderPeer();
+    }
+    return;
+  }
+  $('.peer-title h1').textContent = c.name;
+  $('.peer-title .avatar').textContent = initials(c.name);
+  $('#peer-status').innerHTML = peerBadge(c);
+  $('#peer-ip').textContent = c.ip || '—';
+  $('#peer-handshake').textContent = when(c.handshake);
+  const endpoint = c.enabled && c.handshake && c.endpointIp;
+  const label = endpoint && !c.endpointPublic ? 'IP подключения (непубличный)' : 'Внешний IP';
+  $('.peer-network').classList.toggle('long-endpoint', !!endpoint && (endpoint.includes(':') || !c.endpointPublic));
+  $('#peer-endpoint-label').textContent = endpoint && !online(c) ? 'Последний ' + label.toLowerCase() : label;
+  $('#peer-endpoint').textContent = endpoint || 'Нет данных';
+  $('#traffic-rx').textContent = bytes(c.rx);
+  $('#traffic-tx').textContent = bytes(c.tx);
+  for (const [key,label,,on,off] of switches) {
+    const el = $('#peer-detail [data-action="client-'+key+'"]');
+    if (el.disabled) continue;
+    const value = key==='warp' ? c.warp!==false : !!c[key];
+    if (el.checked !== value) el.checked = value;
+    el.setAttribute('label',label+' · '+c.name);
+    el.closest('.toggle-group').querySelector('b').textContent = value ? on : off;
+  }
+}
 
 function showModal(title,description,content,onSubmit,submit='Сохранить',danger=false){
   profile=null;
@@ -124,12 +330,12 @@ function showModal(title,description,content,onSubmit,submit='Сохранить
   if(!modal.open)modal.showModal();motion.openDialog();const form=$('#modal-form',modal);form.addEventListener('submit',async e=>{e.preventDefault();const button=$('[type=submit]',form),err=$('.form-error',form);if(!button)return;button.disabled=true;err.textContent='';try{const result=await onSubmit(form);if(result!==false&&modal.open&&form.isConnected)modal.close();}catch(ex){err.textContent=ex.message;motion.result(err,true);}finally{button.disabled=false;}});
 }
 function confirmAction(title,description,body,action,submit='Продолжить'){showModal(title,description,`<div class="notice">${esc(body)}</div>`,action,submit,true);}
-function clientById(id){return (state.status.clients||[]).find(c=>String(c.id)===String(id));}
-async function reloadStatus(){const s=await api('/status');state.status=s;updateChrome();return s;}
+function clientById(id){return (state.status?.clients||[]).find(c=>String(c.id)===String(id));}
+async function reloadStatus(){const s=await api('/status');statusVersion++;state.status=s;updateChrome();return s;}
 function createClient(){showModal('Новый клиент','Создайте отдельный профиль для устройства.',`<div class="field"><label for="client-name">Название устройства</label><input id="client-name" name="name" required maxlength="100" placeholder="Например, Мой ноутбук" autofocus><small>Это имя видно только в панели.</small></div>`,async form=>{const name=form.elements.name.value.trim();if(!name)throw new Error('Укажите название клиента');const result=await api('/clients','POST',{name});await reloadStatus();if(state.page==='clients')renderClients();if(state.page==='overview')updateOverview();toast('Клиент создан');if(result.id){await showProfile(result.id);return false;}},'Создать клиента');}
 function editClient(id){const c=clientById(id);if(!c)return;showModal('Название клиента','Изменение не влияет на существующее подключение.',`<div class="field"><label for="client-name">Название устройства</label><input id="client-name" name="name" value="${esc(c.name)}" maxlength="100" required autofocus></div>`,async f=>{const name=f.elements.name.value.trim();if(!name)throw new Error('Укажите название клиента');await api(`/clients/${encodeURIComponent(id)}`,'PATCH',{name});await reloadStatus();if(state.page==='clients')renderClients();toast('Название обновлено');});}
-function deleteClient(id){const c=clientById(id);if(!c)return;confirmAction('Удалить клиента?',c.name,'Профиль и доступ этого устройства будут удалены.',async()=>{await api(`/clients/${encodeURIComponent(id)}`,'DELETE',{});await reloadStatus();if(state.page==='clients')renderClients();if(state.page==='overview')updateOverview();toast('Клиент удалён');},'Удалить');}
-function rotateClient(id){const c=clientById(id);if(!c)return;confirmAction('Обновить ключи?',c.name,'Текущий профиль перестанет работать. После обновления установите новый профиль на устройство.',async()=>{await api(`/clients/${encodeURIComponent(id)}/rotate`,'POST',{});await reloadStatus();toast('Ключи обновлены');await showProfile(id);return false;},'Обновить ключи');}
+function deleteClient(id){const c=clientById(id);if(!c)return;confirmAction('Удалить клиента?',c.name,'Профиль и доступ этого устройства будут удалены.',async()=>{await api(`/clients/${encodeURIComponent(id)}`,'DELETE',{});await reloadStatus();if(state.page==='clients' && state.client===id)location.replace('#clients');else if(state.page==='clients')updateClientStats();if(state.page==='overview')updateOverview();toast('Клиент удалён');},'Удалить');}
+function rotateClient(id){const c=clientById(id);if(!c)return;confirmAction('Обновить ключи?',c.name,'Текущий профиль перестанет работать. После обновления установите новый профиль на устройство.',async()=>{await api(`/clients/${encodeURIComponent(id)}/rotate`,'POST',{});await reloadStatus();updateClientStats();toast('Ключи обновлены');await showProfile(id);return false;},'Обновить ключи');}
 // Native disabled buttons may lose focus while a PATCH is pending. Do not
 // take the focus back if the user moved on to another control.
 function lockSwitch(el) {
@@ -149,14 +355,19 @@ async function toggleClient(el) {
   const unlock=lockSwitch(el);
   try {
     await api('/clients/'+encodeURIComponent(id),'PATCH',{[field]:next});
+    statusVersion++;
     const current=clientById(id);
-    if(current)current[field]=next;
-    const b=el.closest('.toggle-group')?.querySelector('b');
-    if(b)b.textContent=field==='filter'?(next?'Фильтр вкл.':'Фильтр выкл.'):next?'Включён':field==='warp'?'Напрямую':'Отключён';
-    updateClientStats();
-    toast(field==='warp'?(next?'WARP разрешён при включении на сервере':'Для клиента выбран прямой выход'):'Настройка сохранена');
+    if(current) {
+      current[field]=next;
+      if(field==='enabled' && !next) {
+        current.handshake=0;
+        delete current.endpointIp;
+      }
+    }
+    const feedback = $('#peer-feedback');
+    if (feedback && state.client === id) feedback.textContent = el.getAttribute('label') + ' — настройка сохранена';
   }catch(e){el.checked=old;toast(e.message,true);}
-  finally{unlock();}
+  finally{unlock();updateClientStats();}
 }
 let profile=null;
 async function showProfile(id) {
