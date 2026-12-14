@@ -232,14 +232,58 @@ function peerBadge(c) {
 }
 
 function peerLink(c) {
-  return `<a class="peer-link" draggable="false" href="#clients?client=${encodeURIComponent(c.id)}" data-client="${esc(c.id)}">
+  return `<div class="peer-row">
+  <a class="peer-link" draggable="false" href="#clients?client=${encodeURIComponent(c.id)}" data-client="${esc(c.id)}">
     <span class="avatar" aria-hidden="true">${esc(initials(c.name))}</span>
     <span class="peer-name"><strong>${esc(c.name)}</strong><small>${esc(c.ip || '—')}</small></span>
     ${peerBadge(c)}
     <span class="peer-volume"><span>${icon('arrow-down')}<span class="sr-only">Получено</span><span class="peer-rx">${bytes(c.rx)}</span></span>
       <span>${icon('arrow-up')}<span class="sr-only">Отправлено</span><span class="peer-tx">${bytes(c.tx)}</span></span></span>
     ${icon('chevron')}
-  </a>`;
+  </a>
+  <button type="button" class="peer-menu-trigger" data-client="${esc(c.id)}" aria-expanded="false"
+    aria-controls="peer-menu" aria-label="Действия · ${esc(c.name)}">${icon('more')}</button>
+  </div>`;
+}
+
+function peerAction(id, name, symbol, label) {
+  const variant = name === 'profile' ? '' : name === 'delete-client' ? 'secondary remove-peer' : 'secondary';
+  return `<button type="button" class="button ${variant}" data-action="${name}" data-id="${esc(id)}">${icon(symbol)}${label}</button>`;
+}
+
+function peerSwitches(c, compact = false) {
+  return switches.map(([key,label,description]) => `<div class="toggle-group">
+    <div class="peer-setting"><strong>${label}</strong>${compact?'':`<span>${description}</span>`}<b></b></div>
+    ${toggleHTML(label+' · '+c.name,key==='warp'?c.warp!==false:c[key],'client-'+key,c.id)}
+  </div>`).join('');
+}
+
+function openPeerMenu(trigger, keyboard) {
+  const menu = $('#peer-menu');
+  const c = clientById(trigger.dataset.client);
+  if (!menu || !c) return;
+  if (menu.anchor === trigger) { menu.close({restore:true}); return; }
+  menu.close({immediate:true});
+  menu.innerHTML = `
+    <a class="peer-menu-title" href="#clients?client=${encodeURIComponent(c.id)}">
+      <span class="avatar" aria-hidden="true"></span>
+      <span class="peer-name"><strong></strong><small></small></span>${icon('chevron')}
+    </a>
+    ${peerAction(c.id,'profile','qr','Профиль подключения')}
+    ${peerAction(c.id,'edit-client','edit','Переименовать')}
+    <div class="peer-menu-switches">${peerSwitches(c,true)}</div>
+    ${peerAction(c.id,'delete-client','trash','Удалить клиента')}`;
+  syncPeerMenu(menu,c);
+  menu.open(trigger, keyboard);
+}
+
+function syncPeerMenu(menu, c) {
+  menu.setAttribute('aria-label','Действия · '+c.name);
+  $('.peer-menu-title',menu).setAttribute('aria-label','Открыть карточку · '+c.name);
+  $('.avatar',menu).textContent = initials(c.name);
+  $('.peer-name strong',menu).textContent = c.name;
+  $('.peer-name small',menu).textContent = c.ip || '—';
+  syncPeerSwitches(menu,c);
 }
 
 function renderClients() {
@@ -256,7 +300,25 @@ function renderClients() {
         <span class="tiny-label" id="client-found" role="status"></span>
       </div>
       <div id="client-list"></div>
-    </sakuga-pull-refresh>`;
+    </sakuga-pull-refresh>
+    <sakuga-popover id="peer-menu" role="group" hidden></sakuga-popover>`;
+  const list = $('#client-list');
+  list.addEventListener('click', e => {
+    const trigger = e.target.closest('.peer-menu-trigger');
+    if (trigger) openPeerMenu(trigger, e.detail===0);
+  });
+  list.addEventListener('keydown', e => {
+    if (e.key!=='ArrowDown' || !e.target.matches('.peer-menu-trigger')) return;
+    e.preventDefault();
+    // The opening keystroke must not advance past the first menu item.
+    e.stopPropagation();
+    openPeerMenu(e.target, true);
+  });
+  $('#peer-menu').addEventListener('click', e => {
+    if (e.target.closest('button[data-action],a[href]')) {
+      e.currentTarget.close({restore:true, immediate:true});
+    }
+  });
   AWGFields.bind($('.search-wrap'));
   $('#client-search').addEventListener('input', e => {
     state.search = e.target.value;
@@ -277,12 +339,16 @@ function renderClientRows() {
   const found = `${number(filtered.length)} из ${number(all.length)}`;
   if ($('#client-found').textContent !== found) $('#client-found').textContent = found;
   const root = $('#client-list');
+  const menu = $('#peer-menu');
   // Keep the link under the pointer (or keyboard focus) while counters tick.
   const rows = $$('.peer-link', root);
   if (filtered.length && rows.length === filtered.length &&
       filtered.every((c,i) => rows[i].dataset.client === String(c.id))) {
     filtered.forEach((c,i) => {
       const link = rows[i];
+      const trigger = link.nextElementSibling;
+      trigger.setAttribute('aria-label','Действия · '+c.name);
+      if (menu.anchor === trigger) syncPeerMenu(menu,c);
       $('.avatar',link).textContent = initials(c.name);
       $('.peer-name strong',link).textContent = c.name;
       $('.peer-name small',link).textContent = c.ip || '—';
@@ -293,6 +359,7 @@ function renderClientRows() {
     });
     return;
   }
+  menu.close({immediate:true,restore:true});
   const focused = document.activeElement?.dataset.client;
   const markup = filtered.length ? filtered.map(peerLink).join('') :
     `<div class="empty"><strong>${q?'Ничего не найдено':'Клиентов пока нет'}</strong>${q?'Попробуйте изменить запрос.':'Создайте профиль, чтобы подключить устройство.'}</div>`;
@@ -313,15 +380,12 @@ function renderPeer() {
     view.innerHTML = backToClients + '<section class="card empty"><strong>Клиент не найден</strong>Возможно, профиль был удалён.</section>';
     return;
   }
-  const id = esc(c.id);
-  const action = (name, symbol, label) => `<button type="button" class="button secondary ${name==='delete-client'?'remove-peer':''}" data-action="${name}" data-id="${id}">${icon(symbol)}${label}</button>`;
   view.innerHTML = backToClients + `
     <article id="peer-detail">
       <div class="peer-head">
         <div class="peer-title"><span class="avatar" aria-hidden="true"></span>
           <div><h1></h1><div id="peer-status"></div></div>
         </div>
-        <button type="button" class="button" data-action="profile" data-id="${id}">${icon('qr')}Профиль подключения</button>
       </div>
       <dl class="card peer-network">
         <div><dt>${icon('globe')}<span id="peer-endpoint-label">Внешний IP</span></dt><dd id="peer-endpoint"></dd></div>
@@ -332,18 +396,16 @@ function renderPeer() {
         ${trafficPanel(true)}
         <section class="card panel peer-controls">
           <h2>Настройки клиента</h2>
-          ${switches.map(([key,label,description]) => `<div class="toggle-group">
-            <div class="peer-setting"><strong>${label}</strong><span>${description}</span><b></b></div>
-            ${toggleHTML(label+' · '+c.name,key==='warp'?c.warp!==false:c[key],'client-'+key,id)}
-          </div>`).join('')}
+          ${peerSwitches(c)}
           <p>WARP действует, когда он включён на сервере.</p>
           <span class="sr-only" id="peer-feedback" role="status"></span>
         </section>
       </div>
       <div class="peer-actions">
-        ${action('edit-client','edit','Переименовать')}
-        ${action('rotate-client','refresh','Обновить ключи')}
-        ${action('delete-client','trash','Удалить клиента')}
+        ${peerAction(c.id,'profile','qr','Профиль подключения')}
+        ${peerAction(c.id,'edit-client','edit','Переименовать')}
+        ${peerAction(c.id,'rotate-client','refresh','Обновить ключи')}
+        ${peerAction(c.id,'delete-client','trash','Удалить клиента')}
       </div>
     </article>`;
   updateClientStats();
@@ -381,8 +443,12 @@ function updateClientStats() {
   $('#peer-endpoint').textContent = endpoint || 'Нет данных';
   $('#traffic-rx').textContent = bytes(c.rx);
   $('#traffic-tx').textContent = bytes(c.tx);
+  syncPeerSwitches($('#peer-detail'),c);
+}
+
+function syncPeerSwitches(root,c) {
   for (const [key,label,,on,off] of switches) {
-    const el = $('#peer-detail [data-action="client-'+key+'"]');
+    const el = $('[data-action="client-'+key+'"]',root);
     if (el.disabled) continue;
     const value = key==='warp' ? c.warp!==false : !!c[key];
     if (el.checked !== value) el.checked = value;
@@ -462,12 +528,13 @@ function renderProfile(){
   const pages=multi?`<div class="qr-pages"><button class="button secondary" data-action="qr-prev" ${prev}>← Назад</button><strong aria-live="polite">${profile.qrIndex+1} / ${images.length}</strong><button class="button secondary" data-action="qr-next" ${next}>Далее →</button></div>`:'';
   const zoomPages=multi?`<div class="qr-zoom-pages"><button class="icon-button" data-action="qr-prev" ${prev} aria-label="Предыдущий QR-код">←</button><strong aria-live="polite">${profile.qrIndex+1} / ${images.length}</strong><button class="icon-button" data-action="qr-next" ${next} aria-label="Следующий QR-код">→</button></div>`:'';
   const hint=isConf?'Отсканируйте QR-код или скачайте конфигурацию.':multi?'Сканируйте коды по порядку или откройте ссылку в совместимом приложении.':'Отсканируйте QR-код или откройте ссылку в совместимом приложении.';
-  modal.innerHTML=`<div class="modal-inner profile-layout"><div class="qr-zoom-bar"><button class="button secondary" data-action="qr-zoom-close">✕ Закрыть</button>${zoomPages}</div><div class="profile-display"><div class="profile-qr">${current?`<button class="profile-qr-action" type="button" data-action="qr-zoom" aria-label="Увеличить QR-код"><img src="${current}" alt="QR-код профиля ${profile.qrIndex+1} из ${images.length}"><span class="qr-expand-hint">⛶ Увеличить QR-код</span></button>`:`<div class="notice profile-qr-placeholder">${isConf?'QR-код недоступен. Скачайте .conf или перейдите к vpn://.':'QR-код недоступен.'}</div>`}</div></div><div class="profile-info"><div class="modal-head"><div><h2 id="modal-title">Профиль подключения</h2><p>${esc(profile.name)} · используйте только на доверенном устройстве</p></div><button class="icon-button" data-action="close-modal" aria-label="Закрыть">${icon('close')}</button></div><div class="tabs-line"><button class="button ${isConf?'subtle':'secondary'}" data-action="profile-conf">Файл .conf</button><button class="button ${!isConf?'subtle':'secondary'}" data-action="profile-vpn">Ссылка vpn://</button></div><p class="help">${hint}</p>${pages}<pre class="profile-data">${esc(value||'Нет данных')}</pre><div class="button-row"><button class="button secondary" data-action="copy-profile">${icon('copy')} Копировать</button>${isConf?`<button class="button" data-action="download-profile">${icon('download')} Скачать .conf</button>`:''}</div></div></div>`;
+  modal.innerHTML=`<div class="modal-inner profile-layout"><div class="qr-zoom-bar"><button class="button secondary" data-action="qr-zoom-close">✕ Закрыть</button>${zoomPages}</div><div class="profile-display"><div class="profile-qr">${current?`<button class="profile-qr-action" type="button" data-action="qr-zoom" aria-label="Увеличить QR-код"><img src="${current}" alt="QR-код профиля ${profile.qrIndex+1} из ${images.length}"><span class="qr-expand-hint">⛶ Увеличить QR-код</span></button>`:`<div class="notice profile-qr-placeholder">${isConf?'QR-код недоступен. Скачайте .conf или перейдите к vpn://.':'QR-код недоступен.'}</div>`}</div></div><div class="profile-info"><div class="modal-head"><div><h2 id="modal-title">Профиль подключения</h2><p>${esc(profile.name)} · используйте только на доверенном устройстве</p></div><button class="icon-button" data-action="close-modal" aria-label="Закрыть">${icon('close')}</button></div><div class="tabs-line"><button class="button ${isConf?'subtle':'secondary'}" data-action="profile-conf">Файл .conf</button><button class="button ${!isConf?'subtle':'secondary'}" data-action="profile-vpn">Ссылка vpn://</button></div><p class="help">${hint}</p>${pages}<sakuga-copy class="profile-data" label="${isConf?'Копировать конфигурацию':'Копировать ссылку vpn://'}"></sakuga-copy>${isConf?`<div class="button-row"><button type="button" class="button" data-action="download-profile">${icon('download')} Скачать .conf</button></div>`:''}</div></div>`;
+  $('sakuga-copy',modal).value = value || '';
   motion.profile(modal.classList.contains('profile-zoom'));
 }
 function profileZoom(on){if(!modal.open||!profile)return;modal.classList.toggle('profile-zoom',on);motion.profile(on);requestAnimationFrame(()=>$(on?'[data-action="qr-zoom-close"]':'[data-action="qr-zoom"]',modal)?.focus({preventScroll:true}));}
 modal.addEventListener('cancel',e=>{if(modal.classList.contains('profile-zoom')){e.preventDefault();profileZoom(false);}});
-async function copyText(text){try{await navigator.clipboard.writeText(text);}catch{const el=document.createElement('textarea');el.value=text;el.style.position='fixed';el.style.left='-9999px';const restore=document.activeElement;(modal.open?modal:document.body).append(el);el.select();try{if(!document.execCommand('copy'))throw new Error('Не удалось скопировать');}finally{el.remove();restore?.focus({preventScroll:true});}}toast('Скопировано');}
+
 function downloadProfile(){const name=String(profile.name||'awg').replace(/[^a-zA-Z0-9а-яА-ЯёЁ_.-]+/g,'_').slice(0,80)||'awg';const url=URL.createObjectURL(new Blob([profile.config||''],{type:'text/plain;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=`${name}.conf`;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);motion.result($('[data-action="download-profile"]'));}
 modal.addEventListener('close',()=>{if(modal.open)return;profile=null;modal.innerHTML='';modal.classList.remove('profile-modal','profile-zoom');});
 
@@ -1025,7 +1092,7 @@ document.addEventListener('click',e=>{const action=e.target.closest?.('[data-act
 document.addEventListener('click',async e=>{const el=e.target.closest?.('[data-action]');if(!el||!state.status)return;
   const action=el.dataset.action,id=el.dataset.id;
   if(!isAdmin() && ['reload-dns','add-list','add-rule','import-rules','refresh-all','restart'].includes(action))return;
-  switch(action){case 'close-modal':modal.close();break;case 'create-client':createClient();break;case 'edit-client':editClient(id);break;case 'delete-client':deleteClient(id);break;case 'rotate-client':rotateClient(id);break;case 'profile':await showProfile(id);break;case 'profile-conf':if(profile){profile.tab='conf';renderProfile();}break;case 'profile-vpn':if(profile){profile.tab='vpn';renderProfile();}break;case 'copy-profile':if(profile)try{await copyText(profile.tab==='conf'?profile.config||'':profile.url||'');}catch(ex){reportError(ex);}break;case 'download-profile':if(profile)downloadProfile();break;case 'reload-dns':renderDNSLoading();await loadDNS();break;
+  switch(action){case 'close-modal':modal.close();break;case 'create-client':createClient();break;case 'edit-client':editClient(id);break;case 'delete-client':deleteClient(id);break;case 'rotate-client':rotateClient(id);break;case 'profile':await showProfile(id);break;case 'profile-conf':if(profile){profile.tab='conf';renderProfile();}break;case 'profile-vpn':if(profile){profile.tab='vpn';renderProfile();}break;case 'download-profile':if(profile)downloadProfile();break;case 'reload-dns':renderDNSLoading();await loadDNS();break;
     case 'add-list':editList();break;
     case 'add-rule':editRule();break;
     case 'import-rules':window.AWGDNSImport.importRoutes(dnsImportOptions());break;
