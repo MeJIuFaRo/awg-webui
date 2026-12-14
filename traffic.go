@@ -25,7 +25,7 @@ type trafficPoint struct {
 	TX   float64 `json:"tx"`
 }
 
-// Client IDs and byte counters live only in the collector's current baseline.
+// Raw client IDs and byte counters stay in memory.
 type trafficCounters struct{ rx, tx uint64 }
 type trafficSample struct {
 	at      time.Time
@@ -33,20 +33,25 @@ type trafficSample struct {
 	clients map[string]trafficCounters
 }
 
-func readTraffic(ctx context.Context, client *http.Client) trafficSample {
+type trafficSnapshot struct {
+	trafficSample
+	disabled map[string]bool
+}
+
+func readTraffic(ctx context.Context, client *http.Client) trafficSnapshot {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://local/api/v1/status", nil)
 	if err != nil {
-		return trafficSample{}
+		return trafficSnapshot{}
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return trafficSample{}
+		return trafficSnapshot{}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return trafficSample{}
+		return trafficSnapshot{}
 	}
 	var status struct {
 		Healthy bool
@@ -57,29 +62,41 @@ func readTraffic(ctx context.Context, client *http.Client) trafficSample {
 			RX, TX  *uint64
 		}
 	}
-	if json.NewDecoder(resp.Body).Decode(&status) != nil || !status.Healthy || status.Uptime == nil || *status.Uptime < 0 {
-		return trafficSample{}
+	if json.NewDecoder(resp.Body).Decode(&status) != nil || !status.Healthy || status.Uptime == nil || *status.Uptime < 0 || status.Clients == nil {
+		return trafficSnapshot{}
 	}
-	s := trafficSample{time.Now(), *status.Uptime, make(map[string]trafficCounters, len(status.Clients))}
+	s := trafficSnapshot{
+		trafficSample: trafficSample{time.Now(), *status.Uptime, make(map[string]trafficCounters, len(status.Clients))},
+		disabled:      map[string]bool{},
+	}
 	for _, p := range status.Clients {
+		if _, duplicate := s.clients[p.ID]; duplicate || s.disabled[p.ID] || p.ID == "" {
+			return trafficSnapshot{}
+		}
 		if !p.Enabled {
+			s.disabled[p.ID] = true
 			continue
 		}
-		if _, duplicate := s.clients[p.ID]; duplicate || p.ID == "" || p.RX == nil || p.TX == nil {
-			return trafficSample{}
+		if p.RX == nil || p.TX == nil {
+			return trafficSnapshot{}
 		}
 		s.clients[p.ID] = trafficCounters{*p.RX, *p.TX}
 	}
 	return s
 }
 
-func (s trafficSample) delta(next trafficSample) *trafficPoint {
+func (s trafficSample) scale(next trafficSample) float64 {
 	elapsed := next.at.Sub(s.at)
-	if elapsed <= 0 || elapsed > 3*trafficInterval || next.at.UnixMilli() <= s.at.UnixMilli() || next.uptime <= s.uptime {
-		return nil
+	if s.clients == nil || next.clients == nil || elapsed <= 0 || elapsed > 3*trafficInterval || next.at.UnixMilli() <= s.at.UnixMilli() || next.uptime <= s.uptime {
+		return 0
 	}
+	return elapsed.Seconds() * 1_000_000
+}
+
+func (s trafficSample) delta(next trafficSample) *trafficPoint {
 	// A partial sum after a reset or membership change would understate traffic.
-	if s.clients == nil || next.clients == nil || len(s.clients) != len(next.clients) {
+	scale := s.scale(next)
+	if scale == 0 || len(s.clients) != len(next.clients) {
 		return nil
 	}
 	var rx, tx float64
@@ -91,14 +108,14 @@ func (s trafficSample) delta(next trafficSample) *trafficPoint {
 		rx += float64(after.rx - before.rx)
 		tx += float64(after.tx - before.tx)
 	}
-	scale := elapsed.Seconds() * 1_000_000
 	return &trafficPoint{next.at.UnixMilli(), rx * 8 / scale, tx * 8 / scale}
 }
 
 type trafficHistory struct {
-	path string
-	mu   sync.Mutex
-	db   *sql.DB
+	path    string
+	mu      sync.Mutex
+	db      *sql.DB
+	clients clientTraffic
 }
 
 // Lazy initialization lets web start and retry even if the volume is temporarily unavailable.
@@ -129,6 +146,12 @@ func (h *trafficHistory) open() (*sql.DB, error) {
 			minute INTEGER PRIMARY KEY, time INTEGER NOT NULL,
 			rx_sum REAL NOT NULL, tx_sum REAL NOT NULL, samples INTEGER NOT NULL
 		);
+		CREATE TABLE IF NOT EXISTS client_traffic_minutes(
+			client BLOB NOT NULL, minute INTEGER NOT NULL, time INTEGER NOT NULL,
+			rx_sum REAL NOT NULL, tx_sum REAL NOT NULL, samples INTEGER NOT NULL,
+			PRIMARY KEY(client,minute)
+		) WITHOUT ROWID;
+		CREATE INDEX IF NOT EXISTS client_traffic_expiry ON client_traffic_minutes(minute,time);
 		INSERT INTO traffic_minutes(minute,time,rx_sum,tx_sum,samples)
 		SELECT time/60000, MAX(time), SUM(rx), SUM(tx), COUNT(*)
 		FROM traffic WHERE NOT EXISTS (SELECT 1 FROM traffic_minutes)
@@ -150,6 +173,10 @@ func (h *trafficHistory) close() {
 }
 
 func (h *trafficHistory) record(ctx context.Context, now int64, p *trafficPoint) error {
+	return h.recordBatch(ctx, now, p, nil)
+}
+
+func (h *trafficHistory) recordBatch(ctx context.Context, now int64, p *trafficPoint, rates clientRates) error {
 	db, err := h.open()
 	if err != nil {
 		return err
@@ -181,6 +208,9 @@ func (h *trafficHistory) record(ctx context.Context, now int64, p *trafficPoint)
 			return err
 		}
 	}
+	if err := rates.archive(ctx, tx, now); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -195,8 +225,10 @@ func (h *trafficHistory) collect(ctx context.Context, client *http.Client) {
 		next := readTraffic(ctx, client)
 		// Prune the rolling window even when the agent is down. An invalid
 		// sample also clears the baseline so recovery cannot bridge the gap.
-		err := h.record(ctx, time.Now().UnixMilli(), previous.delta(next))
-		previous = next
+		now := time.Now().UnixMilli()
+		rates := h.clients.record(now, previous, next)
+		err := h.recordBatch(ctx, now, previous.delta(next.trafficSample), rates)
+		previous = next.trafficSample
 		if err != nil {
 			h.close()
 			if !failed {
@@ -258,6 +290,12 @@ func (h *trafficHistory) handle(w http.ResponseWriter, r *http.Request) {
 		failure(w, 400, "Некорректное время начала выборки")
 		return
 	}
+	now := time.Now().UnixMilli()
+	id := q.Get("client")
+	if q.Has("client") && (len(q["client"]) != 1 || id == "") {
+		failure(w, 400, "Некорректный запрос истории клиента")
+		return
+	}
 	window, step := trafficWindow, trafficInterval
 	if q.Has("minutes") {
 		switch q.Get("minutes") {
@@ -274,16 +312,24 @@ func (h *trafficHistory) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
-	now := time.Now().UnixMilli()
 	var points []trafficPoint
-	if q.Has("minutes") {
+	switch {
+	case id != "" && q.Has("minutes"):
+		points, err = h.clientSummary(ctx, id, now, window, step)
+	case id != "":
+		points = h.clients.points(id, now, since)
+	case q.Has("minutes"):
 		points, err = h.summary(ctx, now, window, step)
-	} else {
+	default:
 		points, err = h.points(ctx, now, since)
 	}
 	if err != nil {
 		failure(w, 503, "История трафика временно недоступна")
 		return
 	}
-	respond(w, 200, object{"now": now, "stepMs": step.Milliseconds(), "points": points})
+	result := object{"now": now, "stepMs": step.Milliseconds(), "points": points}
+	if id != "" {
+		result["client"] = id
+	}
+	respond(w, 200, result)
 }

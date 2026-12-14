@@ -30,7 +30,11 @@ type agent struct {
 }
 
 func command(name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	return timedCommand(8*time.Second, name, args...)
+}
+
+func timedCommand(timeout time.Duration, name string, args ...string) (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	b, err := exec.CommandContext(ctx, name, args...).Output()
 	if err != nil {
@@ -144,14 +148,62 @@ func exempt(list []peer) error {
 	}
 	return nil
 }
-func (a *agent) stats(w http.ResponseWriter, list []peer) {
-	var rx, tx uint64
+
+func publicEndpoint(ip netip.Addr) bool {
+	if ip.Is4() {
+		return publicIPv4(ip.String())
+	}
+	// Match the DNS service's IPv6 policy for special-use and documentation ranges.
+	if !netip.MustParsePrefix("2000::/3").Contains(ip) {
+		return false
+	}
+	for _, prefix := range []string{"2001::/23", "2001:db8::/32", "2002::/16", "3fff::/20"} {
+		if netip.MustParsePrefix(prefix).Contains(ip) {
+			return false
+		}
+	}
+	return true
+}
+
+func showPeerStats(field string) (string, error) {
+	if field == "endpoints" {
+		// Optional metadata must fit well within the traffic collector's 3s deadline.
+		return timedCommand(500*time.Millisecond, "awg", "show", "awg0", field)
+	}
+	return command("awg", "show", "awg0", field)
+}
+
+func applyPeerEndpoints(list []peer, idx map[string]int, endpoints string) {
+	for line := range strings.SplitSeq(endpoints, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			continue
+		}
+		i, ok := idx[f[0]]
+		if !ok || !list[i].Enabled || list[i].Handshake <= 0 {
+			continue
+		}
+		endpoint, err := netip.ParseAddrPort(f[1])
+		if err != nil || endpoint.Port() == 0 {
+			continue
+		}
+		ip := endpoint.Addr().Unmap().WithZone("")
+		if ip.IsUnspecified() || ip.IsMulticast() || ip == netip.MustParseAddr("255.255.255.255") {
+			continue
+		}
+		list[i].EndpointIP = ip.String()
+		list[i].EndpointPublic = publicEndpoint(ip)
+	}
+}
+
+func collectPeerStats(list []peer, show func(string) (string, error)) (rx, tx uint64, healthy bool) {
 	idx := map[string]int{}
 	for i, p := range list {
 		idx[p.Public] = i
+		list[i].Handshake, list[i].EndpointIP, list[i].EndpointPublic = 0, "", false
 	}
-	transfers, e := command("awg", "show", "awg0", "transfer")
-	hs, e2 := command("awg", "show", "awg0", "latest-handshakes")
+	transfers, e := show("transfer")
+	hs, e2 := show("latest-handshakes")
 	for _, line := range strings.Split(transfers, "\n") {
 		f := strings.Fields(line)
 		if len(f) != 3 {
@@ -166,17 +218,33 @@ func (a *agent) stats(w http.ResponseWriter, list []peer) {
 		rx += list[i].RX
 		tx += list[i].TX
 	}
+	hasHandshake := false
 	for _, line := range strings.Split(hs, "\n") {
 		f := strings.Fields(line)
 		if len(f) != 2 {
 			continue
 		}
-		if i, ok := idx[f[0]]; ok {
-			list[i].Handshake, _ = strconv.ParseInt(f[1], 10, 64)
+		i, ok := idx[f[0]]
+		if !ok || !list[i].Enabled {
+			continue
+		}
+		if ts, err := strconv.ParseInt(f[1], 10, 64); err == nil && ts > 0 {
+			list[i].Handshake = ts
+			hasHandshake = true
 		}
 	}
+	if hasHandshake {
+		if endpoints, err := show("endpoints"); err == nil {
+			applyPeerEndpoints(list, idx, endpoints)
+		}
+	}
+	return rx, tx, e == nil && e2 == nil
+}
+
+func (a *agent) stats(w http.ResponseWriter, list []peer) {
+	rx, tx, healthy := collectPeerStats(list, showPeerStats)
 	c := a.c
-	respond(w, 200, object{"clients": list, "host": c.Host, "port": c.Port, "healthy": e == nil && e2 == nil, "rx": rx, "tx": tx, "uptime": int(time.Since(a.started).Seconds()), "version": "3.1", "mtu": c.MTU, "dns": c.DNS, "subnet": c.Subnet})
+	respond(w, 200, object{"clients": list, "host": c.Host, "port": c.Port, "healthy": healthy, "rx": rx, "tx": tx, "uptime": int(time.Since(a.started).Seconds()), "version": "3.1", "mtu": c.MTU, "dns": c.DNS, "subnet": c.Subnet})
 }
 func (a *agent) mutate(old, next []peer, p peer, remove bool) error {
 	tx, e := a.s.db.Begin()

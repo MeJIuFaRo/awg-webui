@@ -16,7 +16,7 @@
   const clock = new Intl.DateTimeFormat('ru-RU', {hour:'2-digit', minute:'2-digit',hourCycle:'h23'});
   const precise = new Intl.DateTimeFormat('ru-RU', {day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
   let history = [], now = 0, period = 720, loading = false, failed = false, generation = 0;
-  let observer, selected = null, displayed = [], request, plotEnd = 0, stepMs = 6000;
+  let observer, selected = null, displayed = [], request, plotEnd = 0, stepMs = 6000, client = null;
 
   function rateText(value) {
     if (!Number.isFinite(value)) return '—';
@@ -29,11 +29,12 @@
     const magnitude = 10 ** Math.floor(Math.log10(target));
     return ([1, 2, 2.5, 3, 4, 5, 6, 8, 10].find(n => n * magnitude >= target) || 10) * magnitude;
   }
-  function reset() {
+  function reset(id = null) {
     generation++;
     observer?.disconnect();
     summaries.clear();
-    history = []; displayed = []; now = 0; period = 720; selected = null; failed = loading = false;
+    client = id;
+    history = []; displayed = []; now = 0; period = client ? 60 : 720; selected = null; failed = loading = false;
   }
   // Keep the 6-second live readings independent of the selected time scale.
   // Each response belongs to its requested period, even after rapid clicks.
@@ -45,7 +46,11 @@
     const entry = {...cached, busy:true, error:false};
     summaries.set(minutes, entry);
     try {
-      const data = await request('/traffic?minutes='+minutes);
+      const params = new URLSearchParams({minutes});
+      if (client) params.set('client', client);
+      const data = await request('/traffic?' + params);
+      if (session !== generation) return;
+      if ((data.client ?? null) !== client) throw Error('traffic scope');
       if (!Number.isFinite(data.now) || !(data.stepMs > 0) || !Array.isArray(data.points)) throw Error('history');
       Object.assign(entry, data);
     } catch { entry.error = true; }
@@ -63,8 +68,12 @@
     const session = generation;
     try {
       const cursor = history.at(-1)?.time;
-      const r = await api('/traffic' + (cursor ? '?since=' + cursor : ''));
+      const params = new URLSearchParams();
+      if (client) params.set('client', client);
+      if (cursor) params.set('since', cursor);
+      const r = await api('/traffic' + (params.size ? '?' + params : ''));
       if (session !== generation) return;
+      if ((r.client ?? null) !== client) throw Error('traffic scope');
       if (!Number.isFinite(r.now) || !Array.isArray(r.points)) throw Error('history');
       if (r.now < now) history = [];
       now = r.now;
@@ -206,7 +215,8 @@
     const empty = $('#chart-empty');
     empty.hidden = !!displayed.length;
     empty.textContent = summary?.error || failed ? 'История временно недоступна' :
-      summary?.busy ? 'Загружаем историю…' : 'Собираем первые измерения…';
+      summary?.busy || loading ? 'Загружаем историю…' :
+      client ? 'За этот период измерений пока нет' : 'Собираем первые измерения…';
     const first = displayed[0];
     $('#chart-note').textContent=failed || summary?.error ? 'Не удалось обновить историю' :
       latest&&!live?'Нет свежих измерений':first && first.time-start>Math.max(60000,stepMs) ?
