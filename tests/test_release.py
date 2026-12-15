@@ -18,20 +18,19 @@ MANIFEST = {"version": "v0.5.0", "images": DIGESTS}
 BEFORE = "1" * 40
 
 
-def stack(pinned):
+def stack():
     images = {"unbound": UNBOUND}
     for role, services in (("web", ["init", "events", "udp-port", "web"]), ("awg", ["awg"]), ("dns", ["dns"]),
                            ("edge", ["panel-addresses", "edge"]), ("warp", ["wgcf", "masque"])):
         repo = BASE if role == "web" else BASE + "-" + role
-        ref = f"v0.5.0@{DIGESTS[role]}" if pinned else "latest"
         for service in services:
-            images[service] = f"{repo}:{ref}"
+            images[service] = f"{repo}:latest"
     return {key: {"image": image} for key, image in images.items()}
 
 
-def compose(pinned):
+def compose():
     text = "# Keep mejiufaro/awg-webui:latest and ${AWG_PORT:-}\nservices:\n"
-    for name, service in stack(pinned).items():
+    for name, service in stack().items():
         text += f"  {name}:\n    image: {service['image']}\n"
     return text.encode()
 
@@ -49,30 +48,36 @@ class ReleaseTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.manifest('{"version":"v0.1.0",' + json.dumps(MANIFEST)[1:])
 
-    @patch("scripts.release.read_services", return_value=stack(True))
-    def test_pin_only_image_lines(self, read):
-        result = release.pin_compose(compose(False), "v0.5.0", DIGESTS)
-        self.assertEqual(result, compose(True))
-        read.assert_called_with(result)
-        for bad in (b"other:latest", b"mejiufaro/awg-webui:v0.5.0", b"*web-image"):
-            changed = compose(False).replace(b"image: mejiufaro/awg-webui:latest", b"image: " + bad, 1)
+    @patch("scripts.release.read_services", return_value=stack())
+    def test_release_preserves_latest_and_runtime_substitutions(self, read):
+        source = compose() + b'    environment:\n      AWG_PORT: "${AWG_PORT:-}"\n'
+        self.assertEqual(release.release_compose(source), source)
+        read.assert_called_once_with(source)
+        for bad in (b"other:latest", b"mejiufaro/awg-webui:v0.5.0", b"*web-image",
+                    f"{BASE}:latest@{DIGESTS['web']}".encode()):
+            changed = compose().replace(b"image: mejiufaro/awg-webui:latest", b"image: " + bad, 1)
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                release.pin_compose(changed, "v0.5.0", DIGESTS)
+                release.release_compose(changed)
 
     @patch("scripts.release.read_services")
-    def test_check_pinned_services(self, read):
-        for key in stack(True):
+    def test_check_latest_services_and_pinned_unbound(self, read):
+        for key in stack():
             with self.subTest(key=key), self.assertRaises(ValueError):
-                read.return_value = {**stack(True), key: {"image": BASE + ":latest"}}
-                release.pin_compose(compose(False), "v0.5.0", DIGESTS)
+                read.return_value = stack()
+                read.return_value[key]["image"] = read.return_value[key]["image"].split(":")[0] + ":v0.5.0"
+                release.release_compose(compose())
+        read.return_value = stack()
+        read.return_value["dns"]["image"] = BASE + ":latest"
+        with self.assertRaises(ValueError):
+            release.release_compose(compose())
         for missing in ("events", "udp-port"):
-            read.return_value = stack(True)
+            read.return_value = stack()
             del read.return_value[missing]
             with self.subTest(missing=missing), self.assertRaises(ValueError):
-                release.pin_compose(compose(False), "v0.5.0", DIGESTS)
-        read.return_value = {**stack(True), "other": {"image": BASE + ":latest"}}
+                release.release_compose(compose())
+        read.return_value = {**stack(), "other": {"image": BASE + ":latest"}}
         with self.assertRaises(ValueError):
-            release.pin_compose(compose(False), "v0.5.0", DIGESTS)
+            release.release_compose(compose())
 
     @patch("scripts.release.subprocess.check_output", side_effect=[b"", b"old compose"])
     @patch("scripts.release.read_services", return_value={"web": {"image": BASE + ":v0.4.1@" + DIGESTS["web"]}})
@@ -116,12 +121,12 @@ class ReleaseTest(unittest.TestCase):
                 Path(".env").write_text("WEB_PASSWORD=never-include-this")
                 template = Path("config/.env.example")
                 template.write_text("WEB_PASSWORD=\n")
-                Path("docker-compose.yaml").write_bytes(compose(False))
+                Path("docker-compose.yaml").write_bytes(compose())
                 out = Path("dist")
                 with patch.object(release, "sources", lambda p: p.write_bytes(b"fixture")):
-                    release.package(out, "v0.5.0", compose(True))
-                    self.assertEqual((out / "docker-compose.yaml").read_bytes(), compose(True))
-                    self.assertEqual(Path("docker-compose.yaml").read_bytes(), compose(False))
+                    release.package(out, "v0.5.0", compose())
+                    self.assertEqual((out / "docker-compose.yaml").read_bytes(), compose())
+                    self.assertEqual(Path("docker-compose.yaml").read_bytes(), compose())
                     self.assertEqual((out / "env.example").read_bytes(), template.read_bytes())
                     files = {"docker-compose.yaml", "env.example", "sources-v0.5.0.tar.gz"}
                     self.assertEqual({f.name for f in out.iterdir()}, files | {"SHA256SUMS"})
@@ -130,12 +135,13 @@ class ReleaseTest(unittest.TestCase):
                                                  + "  " + n for n in files})
                     template.write_text("WEB_PASSWORD=\nexport WEB_PASSWORD = unexpected\n")
                     with self.assertRaises(ValueError):
-                        release.package(Path("dirty"), "v0.5.0", compose(True))
+                        release.package(Path("dirty"), "v0.5.0", compose())
             finally:
                 os.chdir(original)
 
     def test_notes_select_one_section(self):
         notes = release.notes("v0.4.1", "owner/repo")
         self.assertIn("owner/repo/blob/v0.4.1/docs/guide.md", notes)
+        self.assertIn("`:latest`", notes)
         self.assertNotIn("## v0.3.10", notes)
         self.assertIn("SHA256SUMS", release.notes("v20.9.4", "owner/repo"))
