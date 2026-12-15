@@ -6,6 +6,7 @@ RUN apk add --no-cache build-base
 COPY app/go.mod app/go.sum ./
 RUN go mod download && go mod verify
 COPY app/*.go ./
+COPY app/portbind/*.go ./portbind/
 RUN --mount=type=cache,target=/root/.cache/go-build go build -mod=readonly -trimpath -ldflags="-s -w -linkmode external -extldflags -static" -o /app .
 
 FROM compiler AS dns-build
@@ -32,7 +33,20 @@ COPY --from=dns-build /dnsd /dnsd
 USER 10001:10001
 ENTRYPOINT ["/dnsd"]
 
+FROM compiler AS udp-build
+# Keep the same AmneziaWG version as the agent base and the release source bundle.
+ADD --checksum=sha256:5390f79949b9972669d006de95778ea9883fc16f7712a8b9ebfe63f96b52cf57 https://codeload.github.com/amnezia-vpn/amneziawg-go/tar.gz/refs/tags/v3.1.20261116 /tmp/awg.tar.gz
+RUN tar -xzf /tmp/awg.tar.gz --strip-components=1 && CGO_ENABLED=0 go list -mod=readonly -deps . >/dev/null && go mod verify
+COPY app/portbind/client.go ./conn/portbind/
+COPY deploy/host_port_linux.go ./conn/
+# Select the listener once per IPv4/IPv6 pair. Fail if the pinned source changes.
+RUN --network=none --mount=type=cache,target=/root/.cache/go-build \
+    test "$(grep -c '^again:$' conn/bind_std.go)" = 1 && \
+    sed -i '/^again:$/a\    listenNet := hostListeners(uport)' conn/bind_std.go && \
+    CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /amneziawg-go .
+
 FROM amneziavpn/amneziawg-go:3.1.20261116@sha256:e6ac67745f024e3e41a4897b8e72f090cd15c375e42c7e3e6f9c981e057edafd AS agent
+COPY --from=udp-build /amneziawg-go /usr/bin/amneziawg-go
 COPY licenses/ /usr/share/doc/awg-webui/licenses/
 COPY LICENSE docs/THIRD_PARTY_NOTICES.md /usr/share/doc/awg-webui/
 COPY --from=app-build /app /app

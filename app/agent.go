@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/MeJIuFaRo/awg-webui/portbind"
 )
 
 type agent struct {
@@ -25,6 +27,7 @@ type agent struct {
 	restart      chan struct{}
 	c            config
 	installation config
+	probePort    func(int, bool) error
 	keys         map[string]string
 	s            *store
 	started      time.Time
@@ -51,6 +54,10 @@ func syncPeers(c config, key string, list []peer) error {
 	defer os.Remove(path)
 	if _, err := command("awg", "syncconf", "awg0", path); err != nil {
 		return err
+	}
+	port, err := command("awg", "show", "awg0", "listen-port")
+	if err != nil || strings.TrimSpace(port) != strconv.Itoa(c.Port) {
+		return fmt.Errorf("AWG failed to listen on UDP port %d", c.Port)
 	}
 	active, err := command("awg", "show", "awg0", "peers")
 	if err != nil {
@@ -425,12 +432,34 @@ func agentMain() error {
 	if e != nil {
 		return e
 	}
-	s, e := openStore("/state/peers.db", k["master"])
+	const dbPath = "/state/peers.db"
+	s, e := openStore(dbPath, k["master"])
 	delete(k, "master")
 	if e != nil {
 		return e
 	}
 	defer s.db.Close()
+	socket := os.Getenv("AWG_PORT_SOCKET")
+	requested, e := configuredPort()
+	if e != nil {
+		return e
+	}
+	if socket == "" {
+		// Older Compose publishes the explicit or legacy port via Docker.
+		requested = c.Port
+	}
+	if socket != "" && requested != 0 {
+		// Reject an occupied manual override before replacing the stored port.
+		if _, e = portbind.Reserve(socket, requested); e != nil {
+			return e
+		}
+	}
+	c.Port, e = s.selectPort(requested, func() (int, error) {
+		return portbind.Reserve(socket, 0)
+	})
+	if e != nil {
+		return fmt.Errorf("select UDP port: %w", e)
+	}
 	peers, e := s.all()
 	if e != nil {
 		return e
@@ -446,6 +475,15 @@ func agentMain() error {
 		return e
 	}
 	a := &agent{c: c, installation: c, keys: k, s: s, restart: make(chan struct{}, 1)}
+	if socket != "" && requested == 0 {
+		a.probePort = func(port int, reserve bool) error {
+			if !reserve {
+				return portbind.Probe(socket, port)
+			}
+			_, err := portbind.Reserve(socket, port)
+			return err
+		}
+	}
 	if err := a.loadRestoredServer(); err != nil {
 		return err
 	}
@@ -473,8 +511,13 @@ func (a *agent) serveDevice() error {
 		return e
 	}
 	c, k := a.c, a.keys
+	if socket := os.Getenv("AWG_PORT_SOCKET"); socket != "" {
+		if _, err := portbind.Reserve(socket, c.Port); err != nil {
+			return fmt.Errorf("cannot reserve UDP port %d: %w", c.Port, err)
+		}
+	}
 	proc := exec.Command("amneziawg-go", "-f", "awg0")
-	proc.Env = append(os.Environ(), "LOG_LEVEL=error")
+	proc.Env = append(os.Environ(), "LOG_LEVEL=error", "AWG_INITIAL_PORT="+strconv.Itoa(c.Port))
 	if err := proc.Start(); err != nil {
 		return err
 	}
@@ -532,7 +575,7 @@ func (a *agent) serveDevice() error {
 	}
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() { done <- server.Serve(l) }()
-	log.Print("AWG agent ready")
+	log.Printf("AWG agent ready on UDP port %d", c.Port)
 	select {
 	case err := <-done:
 		return fmt.Errorf("agent stopped: %v", err)

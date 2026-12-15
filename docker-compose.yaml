@@ -13,7 +13,7 @@ x-log-options: &log-options
   max-buffer-size: 1m
 
 x-awg-config: &awg-config
-  AWG_PORT: "${AWG_PORT:-55424}"
+  AWG_PORT: "${AWG_PORT:-}"
   AWG_SUBNET: "${AWG_SUBNET:-10.8.1.0/24}"
   AWG_MTU: "${AWG_MTU:-1280}"
   AWG_DNS: "${AWG_DNS:-172.29.172.254}"
@@ -112,6 +112,31 @@ services:
       vpn:
         ipv4_address: "${AWG_DNS:-172.29.172.254}"
 
+  udp-port:
+    <<: *runtime
+    image: mejiufaro/awg-webui:latest
+    logging:
+      driver: syslog
+      options: {<<: *log-options, tag: awg-ui-udp-port}
+    depends_on:
+      events: {condition: service_healthy, required: false}
+    command: ["udp-port"]
+    network_mode: host
+    user: "0:0"
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    read_only: true
+    environment:
+      AWG_PORT: "${AWG_PORT:-}"
+    volumes:
+      - port-run:/run/awg-port
+    healthcheck:
+      test: ["CMD", "/app", "check-udp-port"]
+      interval: 10s
+      start_interval: 1s
+      start_period: 12s
+      timeout: 2s
+
   awg:
     <<: *runtime
     labels:
@@ -124,6 +149,7 @@ services:
     depends_on:
       events: {condition: service_healthy, required: false}
       init: {condition: service_completed_successfully}
+      udp-port: {condition: service_healthy}
       unbound: {condition: service_started}
       wgcf: {condition: service_started}
       masque: {condition: service_started}
@@ -133,9 +159,9 @@ services:
     sysctls:
       net.ipv4.ip_forward: "1"
       net.ipv4.conf.all.src_valid_mark: "1"
-    environment: *awg-config
-    ports:
-      - "${AWG_PORT:-55424}:${AWG_PORT:-55424}/udp"
+    environment:
+      <<: *awg-config
+      AWG_PORT_SOCKET: /run/awg-port/bind.sock
     networks: [vpn]
     read_only: true
     tmpfs: [/tmp, /run]
@@ -145,6 +171,7 @@ services:
       - proxy:/proxy:ro
       - dnsrun:/run/dns:ro
       - agentrun:/run/agent
+      - port-run:/run/awg-port:ro
       - wgcf-control:/run/wgcf:ro
       - masque-control:/run/masque:ro
     healthcheck:
@@ -319,6 +346,7 @@ volumes:
   dnsdata:
   dnsrun:
   agentrun:
+  port-run:
   proxy:
   panel_addresses:
   certificates:

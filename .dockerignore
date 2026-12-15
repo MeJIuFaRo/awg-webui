@@ -2,6 +2,8 @@
 !app/go.mod
 !app/go.sum
 !app/*.go
+!app/portbind/*.go
+!deploy/host_port_linux.go
 !app/edge/*.go
 !web/
 !web/**

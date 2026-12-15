@@ -160,8 +160,25 @@ var common = []field{
 	{"RANDOM_TRAILERS", "RandomTrailers", "on"}, {"DISABLE_COOKIES", "DisableCookies", "on"},
 }
 
+func configuredPort() (int, error) {
+	if env("AWG_PORT", "") == "" {
+		return 0, nil
+	}
+	port, err := numeric(env, "AWG_PORT", 0, 1, 65535)
+	if port == 1053 {
+		return 0, errors.New("port 1053 is reserved for DNS")
+	}
+	return port, err
+}
+
 func loadConfig(host string, defaults map[string]string) (config, error) {
-	return parseConfig(host, defaults, env)
+	return parseConfig(host, defaults, func(key, fallback string) string {
+		if key == "AWG_PORT" && env(key, "") == "" {
+			// Before the agent opens its store, only validate the other fields.
+			return fallback
+		}
+		return env(key, fallback)
+	})
 }
 
 // Configuration from an archive is subject to the same constraints as .env.
@@ -172,7 +189,7 @@ func parseConfig(host string, defaults map[string]string, env func(string, strin
 	if !validHost(host) || (c.Cascade != "" && !validHost(c.Cascade)) {
 		return c, errors.New("invalid public endpoint")
 	}
-	if c.Port, e = numeric(env, "AWG_PORT", 55424, 1, 65535); e != nil {
+	if c.Port, e = numeric(env, "AWG_PORT", legacyVPNPort, 1, 65535); e != nil {
 		return c, e
 	}
 	if c.Port == 1053 {

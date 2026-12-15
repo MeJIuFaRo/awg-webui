@@ -122,7 +122,7 @@ func newBackupHTTPFixture(t *testing.T) *backupHTTPFixture {
 	dir := t.TempDir()
 	s.traffic.path = filepath.Join(dir, "history.db")
 	agent := &backupHTTPSocket{
-		archive: []byte(`{"host":"source.example","clients":3,"warpEnabled":true,"warpNeedsConsent":true}`),
+		archive: []byte(`{"host":"source.example","port":31456,"clients":3,"warpEnabled":true,"warpNeedsConsent":true}`),
 		local:   []byte(`{"host":"local.example","clients":1,"warpNeedsConsent":false}`),
 	}
 	dns := &backupHTTPSocket{
@@ -233,12 +233,13 @@ func TestBackupHTTPExportInspectAndRoles(t *testing.T) {
 	var preview struct {
 		Host              string
 		Clients, Accounts int
+		Port              int
 		Created           time.Time
 		WarpNeedsConsent  bool
 		WarpEnabled       bool
 	}
 	decodeAccountHTTPResponse(t, w, &preview)
-	if preview.Host != "source.example" || preview.Clients != 3 || preview.Accounts != 2 || !preview.WarpEnabled || !preview.WarpNeedsConsent || !preview.Created.Equal(manifest.Created) {
+	if preview.Host != "source.example" || preview.Port != 31456 || preview.Clients != 3 || preview.Accounts != 2 || !preview.WarpEnabled || !preview.WarpNeedsConsent || !preview.Created.Equal(manifest.Created) {
 		t.Fatalf("unexpected archive summary: %+v", preview)
 	}
 	if len(f.agent.restoreHost)+len(f.dns.restoreHost) != 0 {

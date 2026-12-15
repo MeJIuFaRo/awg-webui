@@ -31,6 +31,7 @@
     const date = AWGClock.format(created, {dateStyle:'short',timeStyle:'short'});
     return `<dl class="backup-info">
       <div><dt>Сервер в архиве</dt><dd>${esc(data.host)}</dd></div>
+      ${Number.isInteger(data.port) && data.port > 0 ? `<div><dt>UDP-порт VPN</dt><dd>${data.port}</dd></div>` : ''}
       <div><dt>Дата создания</dt><dd>${esc(date)} · ${esc(AWGClock.label())}</dd></div>
       <div><dt>Клиентов</dt><dd>${data.clients}</dd></div>
       <div><dt>Учётных записей</dt><dd>${data.accounts}</dd></div>
