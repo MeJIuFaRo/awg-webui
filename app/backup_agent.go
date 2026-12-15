@@ -44,6 +44,7 @@ type vpnRecord struct {
 type vpnSummary struct {
 	WarpEnabled      bool   `json:"warpEnabled"`
 	Host             string `json:"host"`
+	Port             int    `json:"port"`
 	Clients          int    `json:"clients"`
 	WarpNeedsConsent bool   `json:"warpNeedsConsent"`
 }
@@ -83,6 +84,9 @@ func profileValues(c config) map[string]string {
 
 func validateServer(server serverRecord) error {
 	c := server.Config
+	if !validStoredVPNPort(c.Port) {
+		return fmt.Errorf("недопустимый UDP-порт AWG в архиве: %d", c.Port)
+	}
 	if c.Params == nil {
 		return errors.New("в архиве нет параметров AWG")
 	}
@@ -124,10 +128,9 @@ func (data *vpnRecord) validate(live config) ([]peer, error) {
 		return nil, err
 	}
 	c := data.Server.Config
-	// The port binding and DNS IP belong to Docker. Changing the tunnel
-	// subnet also requires rebuilding the per-subnet firewall policy.
-	if c.Port != live.Port || c.DNS != live.DNS || c.Subnet != live.Subnet {
-		return nil, errors.New("для восстановления сначала согласуйте AWG_PORT, AWG_DNS и AWG_SUBNET в Docker Compose с архивом")
+	// The DNS IP and firewall policy still depend on the installation.
+	if c.DNS != live.DNS || c.Subnet != live.Subnet {
+		return nil, errors.New("для восстановления сначала согласуйте AWG_DNS и AWG_SUBNET в Docker Compose с архивом")
 	}
 	subnet := netip.MustParsePrefix(c.Subnet)
 	if data.Clients == nil || len(data.Clients) > (1<<(32-subnet.Bits()))-2 {
@@ -149,6 +152,22 @@ func (data *vpnRecord) validate(live config) ([]peer, error) {
 		peers = append(peers, peer{ID: r.ID, Name: r.Name, IP: r.IP, Enabled: r.Enabled, Filter: r.Filter, Warp: r.Warp, Private: r.Private, Public: r.Public, PSK: r.PSK})
 	}
 	return peers, nil
+}
+
+func (a *agent) validateRestorePort(port int, apply bool) error {
+	if port == a.c.Port {
+		return nil
+	}
+	if a.probePort == nil {
+		return fmt.Errorf("UDP-порт в архиве %d, текущий порт %d. Укажите AWG_PORT=%d в Docker Compose и запустите панель заново", port, a.c.Port, port)
+	}
+	if port < 1024 {
+		return fmt.Errorf("для автоматической смены нужен UDP-порт из диапазона 1024–65535, кроме 1053. Порт в архиве %d", port)
+	}
+	if err := a.probePort(port, apply); err != nil {
+		return fmt.Errorf("UDP-порт %d из архива недоступен: %w", port, err)
+	}
+	return nil
 }
 
 // A restore is stored together with its clients. The read-only identity
@@ -231,6 +250,9 @@ func (a *agent) saveVPN(tx *sql.Tx, data vpnRecord, peers []peer) error {
 		return err
 	}
 	if _, err = tx.Exec("INSERT OR REPLACE INTO restored_server(id,data) VALUES(1,?)", string(raw)); err != nil {
+		return err
+	}
+	if err = saveVPNPort(tx, data.Server.Config.Port); err != nil {
 		return err
 	}
 	if _, err = tx.Exec("DELETE FROM clients; DELETE FROM warp_exempt;"); err != nil {
@@ -383,7 +405,11 @@ func (a *agent) registerConfigBackup(mux *http.ServeMux) {
 				failure(w, 400, err.Error())
 				return
 			}
-			summary := vpnSummary{Host: data.Server.Config.Host, Clients: len(peers), WarpEnabled: data.WarpEnabled, WarpNeedsConsent: data.WarpEnabled && !a.warp.Consent}
+			if err = a.validateRestorePort(data.Server.Config.Port, apply); err != nil {
+				failure(w, 400, err.Error())
+				return
+			}
+			summary := vpnSummary{Host: data.Server.Config.Host, Port: data.Server.Config.Port, Clients: len(peers), WarpEnabled: data.WarpEnabled, WarpNeedsConsent: data.WarpEnabled && !a.warp.Consent}
 			if apply {
 				if r.Header.Get("X-Restore-Host") != "true" {
 					data.Server.Config.Host = a.c.Host

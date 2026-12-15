@@ -14,7 +14,7 @@ import tempfile
 MANIFEST = "deploy/release.json"
 IMAGE = "mejiufaro/awg-webui"
 SERVICES = {
-    "web": "web", "init": "web", "events": "web", "awg": "awg", "dns": "dns",
+    "web": "web", "init": "web", "events": "web", "udp-port": "web", "awg": "awg", "dns": "dns",
     "wgcf": "warp", "masque": "warp", "edge": "edge", "panel-addresses": "edge",
 }
 IMAGE_COUNTS = Counter(SERVICES.values())

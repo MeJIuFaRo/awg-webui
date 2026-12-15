@@ -260,7 +260,7 @@ func (s *webServer) registerBackup(mux *http.ServeMux, agent, dns *http.Client) 
 				return
 			}
 			if op == "inspect" {
-				respond(w, 200, object{"host": info.Host, "clients": info.Clients, "accounts": len(book.Accounts) + 1, "created": a.created, "warpEnabled": info.WarpEnabled, "warpNeedsConsent": info.WarpNeedsConsent})
+				respond(w, 200, object{"host": info.Host, "port": info.Port, "clients": info.Clients, "accounts": len(book.Accounts) + 1, "created": a.created, "warpEnabled": info.WarpEnabled, "warpNeedsConsent": info.WarpNeedsConsent})
 				return
 			}
 			for _, k := range []string{"X-Restore-Host", "X-Restore-Accounts"} {

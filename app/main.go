@@ -3,13 +3,15 @@ package main
 import (
 	"errors"
 	"fmt"
-	"golang.org/x/crypto/argon2"
 	"log"
 	"net/http"
 	"os"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/MeJIuFaRo/awg-webui/portbind"
+	"golang.org/x/crypto/argon2"
 )
 
 type credential struct {
@@ -124,6 +126,14 @@ func run() error {
 	switch strings.Join(os.Args[1:], " ") {
 	case "agent":
 		return agentMain()
+	case "udp-port":
+		port, err := configuredPort()
+		if err != nil {
+			return err
+		}
+		return portbind.Serve(portbind.Path, port)
+	case "check-udp-port":
+		return portbind.Check(portbind.Path)
 	case "web":
 		return webMain()
 	case "events":
@@ -162,7 +172,7 @@ func run() error {
 		}
 		return nil
 	default:
-		return errors.New("usage: /app init|agent|web|events|password|check-{agent,dns,web,events}")
+		return errors.New("usage: /app init|agent|web|events|password|udp-port|check-{agent,dns,web,events,udp-port}")
 	}
 }
 func main() {

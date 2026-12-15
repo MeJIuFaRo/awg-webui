@@ -77,7 +77,9 @@ func initStore(db *sql.DB, path, master string) error {
 	}
 	switch columns {
 	case "":
-		_, err = tx.Exec("CREATE TABLE clients " + clientSchema)
+		// A new database starts in automatic mode, even if the first bind fails.
+		// Older databases have no vpn_port table until their first migration.
+		_, err = tx.Exec("CREATE TABLE clients " + clientSchema + "; " + vpnPortSchema)
 	case "id,name,ip,enabled,filter,keys":
 		err = migratePeerKeys(tx, master)
 	case "id,name,ip,enabled,filter,private_key,public_key,preshared_key":

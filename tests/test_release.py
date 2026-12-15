@@ -20,7 +20,7 @@ BEFORE = "1" * 40
 
 def stack(pinned):
     images = {"unbound": UNBOUND}
-    for role, services in (("web", ["init", "events", "web"]), ("awg", ["awg"]), ("dns", ["dns"]),
+    for role, services in (("web", ["init", "events", "udp-port", "web"]), ("awg", ["awg"]), ("dns", ["dns"]),
                            ("edge", ["panel-addresses", "edge"]), ("warp", ["wgcf", "masque"])):
         repo = BASE if role == "web" else BASE + "-" + role
         ref = f"v0.5.0@{DIGESTS[role]}" if pinned else "latest"
@@ -30,7 +30,7 @@ def stack(pinned):
 
 
 def compose(pinned):
-    text = "# Keep mejiufaro/awg-webui:latest and ${AWG_PORT:-55424}\nservices:\n"
+    text = "# Keep mejiufaro/awg-webui:latest and ${AWG_PORT:-}\nservices:\n"
     for name, service in stack(pinned).items():
         text += f"  {name}:\n    image: {service['image']}\n"
     return text.encode()
@@ -65,12 +65,14 @@ class ReleaseTest(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 read.return_value = {**stack(True), key: {"image": BASE + ":latest"}}
                 release.pin_compose(compose(False), "v0.5.0", DIGESTS)
-        missing = stack(True)
-        del missing["events"]
-        for invalid in (missing, {**stack(True), "other": {"image": BASE + ":latest"}}):
-            read.return_value = invalid
-            with self.assertRaises(ValueError):
+        for missing in ("events", "udp-port"):
+            read.return_value = stack(True)
+            del read.return_value[missing]
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
                 release.pin_compose(compose(False), "v0.5.0", DIGESTS)
+        read.return_value = {**stack(True), "other": {"image": BASE + ":latest"}}
+        with self.assertRaises(ValueError):
+            release.pin_compose(compose(False), "v0.5.0", DIGESTS)
 
     @patch("scripts.release.subprocess.check_output", side_effect=[b"", b"old compose"])
     @patch("scripts.release.read_services", return_value={"web": {"image": BASE + ":v0.4.1@" + DIGESTS["web"]}})
