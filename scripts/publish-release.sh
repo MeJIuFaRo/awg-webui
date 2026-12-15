@@ -7,7 +7,7 @@ set -euo pipefail
 [[ "$GITHUB_SHA" == "$(git rev-parse HEAD)" ]]
 repo=$GITHUB_REPOSITORY
 out=$RUNNER_TEMP/release
-cmp docker-compose.yaml "$out/docker-compose.yaml"
+python3 -B scripts/release.py --compose | cmp - "$out/docker-compose.yaml"
 cmp config/.env.example "$out/env.example"
 (cd "$out" && sha256sum --check SHA256SUMS)
 [[ "$(python3 -B scripts/release.py)" == "tag=$TAG" ]]

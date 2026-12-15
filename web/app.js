@@ -8,7 +8,7 @@ const icon = name => `<svg aria-hidden="true"><use href="#i-${name}"/></svg>`;
 const view = $('#view'), modal = $('#modal');
 const motion = window.AWGMotion;
 const state = {account:null,status:null,dns:null,page:'overview',dnsTab:'lists',timer:null,search:'',busy:null,client:null};
-const titles={overview:'Обзор',clients:'Клиенты',dns:'DNS-фильтр',backup:'Резервные копии',settings:'Настройки'};
+const titles={overview:'Обзор',clients:'Клиенты',dns:'DNS-фильтр',backup:'Резервные копии',events:'События',settings:'Настройки'};
 const roles = {administrator:'Администратор', moderator:'Модератор'};
 const isAdmin = () => state.account?.role === 'administrator';
 const sessionChannel = 'BroadcastChannel' in window ? new BroadcastChannel('awg-session') : null;
@@ -16,12 +16,13 @@ let requests = new AbortController();
 
 function toast(message,error=false){const n=document.createElement('div');n.className=`toast${error?' error':''}`;n.textContent=message;$('#toasts').append(n);motion.notice(n,error);}
 function reportError(error){if(error.name!=='AbortError')toast(error.message,true);}
-async function api(path,method='GET',body){
+async function api(path,method='GET',body,scope){
   if (!isAdmin() && (path.startsWith('/dns') || path.startsWith('/backup') || path.startsWith('/accounts') ||
+      path.startsWith('/settings/') || path.startsWith('/time/') ||
       path === '/restart' || (path === '/warp' && method !== 'GET'))) {
     throw new Error('Недостаточно прав');
   }
-  const {signal} = requests;
+  const signal = scope ? AbortSignal.any([requests.signal,scope]) : requests.signal;
   const options={method,signal,credentials:'same-origin',headers:{Accept:'application/json'}};
   if(method!=='GET'){options.headers['X-AWG']='1';options.headers['Content-Type']='application/json';options.body=JSON.stringify(body??{});}
   let response;
@@ -39,9 +40,9 @@ async function api(path,method='GET',body){
 function bytes(n,perSecond=false){n=Number(n);if(!Number.isFinite(n)||n<0)return '—';const units=['Б','КБ','МБ','ГБ','ТБ','ПБ'];let i=0;while(n>=1024&&i<units.length-1){n/=1024;i++;}return `${n>=100||i===0?Math.round(n):n.toFixed(n>=10?1:2).replace(/\.0+$/,'')} ${units[i]}${perSecond?'/с':''}`;}
 function number(n){return Number(n||0).toLocaleString('ru-RU');}
 function duration(sec){sec=Number(sec)||0;if(sec<=0)return '—';const d=Math.floor(sec/86400),h=Math.floor(sec%86400/3600),m=Math.floor(sec%3600/60);return d?`${d} д ${h} ч`:h?`${h} ч ${m} мин`:`${Math.max(m,1)} мин`;}
-function when(sec){if(!sec)return 'Нет данных';const t=new Date(Number(sec)*1000);return Number.isNaN(t.getTime())?'Нет данных':t.toLocaleString('ru-RU',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});}
-function updated(date){if(!date)return 'ещё не обновлялся';const t=new Date(date);return Number.isNaN(t.getTime())?'дата неизвестна':t.toLocaleString('ru-RU',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'});}
-function online(c){const t=Number(c.handshake)||0;return !!c.enabled&&t>0&&Date.now()/1000-t<180;}
+function when(sec){return sec?AWGClock.format(Number(sec)*1000,{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}):'Нет данных';}
+function updated(date){return date?AWGClock.format(new Date(date),{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}):'ещё не обновлялся';}
+function online(c){const t=Number(c.handshake)||0;return !!c.enabled&&t>0&&AWGClock.now()/1000-t<180;}
 function isIP(value){const s=String(value||'').trim();if(/^\d+\.\d+\.\d+\.\d+$/.test(s))return s.split('.').every(part=>part.length<=3&&(part==='0'||part[0]!=='0')&&Number(part)<=255);if(!s.includes(':'))return false;try{return new URL(`http://[${s}]/`).hostname.startsWith('[');}catch{return false;}}
 function asUpstream(value){return isIP(value)?`udp://${value.includes(':')?`[${value}]`:value}`:value;}
 function statusText(c){return !c.enabled?'Отключён':online(c)?'В сети':'Не в сети';}
@@ -54,7 +55,33 @@ function setTheme(theme){document.documentElement.dataset.theme=theme;try{localS
 try{setTheme(localStorage.getItem('awg-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'));}catch{setTheme('light');}
 $('#theme').addEventListener('click',()=>setTheme(document.documentElement.dataset.theme==='dark'?'light':'dark'));
 
+const adminLinks = '[data-nav="dns"],[data-nav="backup"]';
+let pageScope = new AbortController();
+let clockVersion = 0, clockTimer;
+function applyClock(status) {
+  clockVersion++;
+  AWGClock.apply(status);
+  if (state.page==='settings') updateSettings();
+}
+async function refreshClock() {
+  const version = clockVersion;
+  try {
+    const time = await api('/time','GET',undefined,AbortSignal.timeout(4000));
+    if (clockVersion===version) applyClock(time);
+  } catch (e) {
+    // A collector restart must not block client management or sign-in.
+    if (e.name==='AbortError') return;
+  }
+}
+function eventContext(){
+  return {view,head,api,icon,esc,showModal,toast,reportError,signal:pageScope.signal,applyClock,admin:isAdmin()};
+}
+
 function clearSession(){
+  pageScope.abort();
+  clearInterval(clockTimer);
+  clockVersion++;
+  AWGClock.reset();
   requests.abort();
   requests = new AbortController();
   if(state.account)history.replaceState(null,'','#overview');
@@ -72,7 +99,7 @@ function clearSession(){
   if(modal.open)modal.close();
   modal.replaceChildren();
   $('#app').hidden=$('#offline').hidden=true;
-  for(const el of $$('[data-nav="dns"],[data-nav="backup"]'))el.hidden=true;
+  for(const el of $$(adminLinks))el.hidden=true;
   for(const el of $$('#session-name,#session-role,#top-health,#nav-count,#toasts,#login'))el.replaceChildren();
 }
 function showLogin(message=''){
@@ -102,16 +129,20 @@ async function start(account){
     account ??= await api('/session');
     if(!account.id || !account.username || !Object.hasOwn(roles,account.role))throw new Error('Не удалось определить уровень доступа');
     state.account=account;
-    state.status=await api('/status');
+    const {signal}=requests;
+    const [status]=await Promise.all([api('/status'),refreshClock()]);
+    signal.throwIfAborted();
+    state.status=status;
     $('#login').replaceChildren();
     $('#session-name').textContent=account.username;
     $('#session-role').textContent=roles[account.role];
-    for(const el of $$('[data-nav="dns"],[data-nav="backup"]'))el.hidden=!isAdmin();
+    for(const el of $$(adminLinks))el.hidden=!isAdmin();
     $('#loading').hidden=true;
     $('#app').hidden=false;
     updateChrome();
     navigate();
     state.timer=setInterval(poll,6000);
+    clockTimer=setInterval(refreshClock,60000);
   }catch(err){if(err.name!=='AbortError')showLogin(err.message);}
 }
 // All tabs share the same cookie. Re-read the identity instead of trusting a message payload.
@@ -148,6 +179,8 @@ async function poll() {
 function updateChrome(){const s=state.status;if(!s)return;$('#nav-count').textContent=number((s.clients||[]).length);const h=$('#top-health');h.innerHTML=`<span class="status-dot ${s.healthy?'good':'bad'}"></span><span>${s.healthy?'Сервер работает':'Нет соединения'}</span>`;}
 function navigate() {
   if (!state.status) return;
+  pageScope.abort();
+  pageScope=new AbortController();
   const [page, query] = location.hash.slice(1).split('?');
   const previous = state.client;
   state.page = Object.hasOwn(titles, page) ? page : 'overview';
@@ -175,6 +208,7 @@ function render(){
   if(state.page==='overview')renderOverview();
   if(state.page==='clients')renderClients();
   if(state.page==='settings')renderSettings();
+  if(state.page==='events') AWGEvents.render(eventContext());
   if(state.page==='backup' && isAdmin()){
     window.AWGBackup.render({
       view,head,icon,esc,showModal,toast,reportError,signal:requests.signal,
@@ -550,7 +584,7 @@ function dnsTimePicker(time) {
       <div><small>Минуты</small><sakuga-stepper name="minutes" min="0" max="59" value="${esc(minutes)}"></sakuga-stepper></div>
     </div>
     <input id="update-time" name="updateTime" type="hidden" value="${esc(time)}">
-    <output role="status">По времени сервера</output>
+    <output role="status">По времени сервера · ${esc(AWGClock.defaultZone())}</output>
   </form>`;
 }
 
@@ -596,7 +630,7 @@ function setupDNSClock(){
           return;
         }
       }
-      status.textContent='Сохранено · время сервера';
+      status.textContent='Сохранено · '+AWGClock.defaultZone();
     }finally{writing=false;}
   });
 }
@@ -988,11 +1022,10 @@ function createAccount(){
       <small id="username-help">До 64 символов. Допустимы буквы, цифры, точка, дефис и подчёркивание.</small>
     </div>
     <div class="field"><label for="account-role">Уровень доступа</label>
-      <select id="account-role" name="role" autocomplete="off" aria-describedby="role-help" required>
-        <option value="" selected disabled>Выберите уровень доступа</option>
+      <sakuga-select id="account-role" name="role" placeholder="Выберите уровень доступа" aria-describedby="role-help" required>
         <option value="administrator">Администратор</option>
         <option value="moderator">Модератор</option>
-      </select>
+      </sakuga-select>
       <small id="role-help">Администратор управляет всей панелью. Модератор управляет VPN-клиентами, просматривает состояние сервера и измеряет скорость.</small>
     </div>${passwordFields()}`,async form=>{
     const username=form.elements.username.value;
@@ -1034,7 +1067,8 @@ function editPassword(account){
 
 function renderSettings(){
   const management=`<section class="card panel settings-card">
-    <div class="panel-head"><div><h2>Управление сервером</h2><p>Применение настроек подключения</p></div>${icon('settings')}</div>
+    <div class="panel-head"><div><h2>Управление сервером</h2><p>Журнал, время панели и подключение</p></div>${icon('settings')}</div>
+    <div id="server-preferences"></div>
     <div class="notice">Перезапуск может ненадолго прервать активные подключения.</div>
     <div class="button-row" style="margin-top:16px"><button class="button secondary" data-action="restart">${icon('refresh')} Перезапустить AWG</button></div>
   </section>`;
@@ -1051,13 +1085,17 @@ function renderSettings(){
         <div class="panel-head"><div><h2>Безопасность панели</h2><p>TLS и доступ к управлению</p></div>${icon('lock')}</div>
         <div class="detail-list" id="tls-settings"></div>
       </section>
-      ${isAdmin()?management:''}
+      ${isAdmin()?management:`<section class="card panel settings-card">
+        <div class="panel-head"><div><h2>Личные настройки</h2><p>Время в интерфейсе</p></div>${icon('clock')}</div>
+        <div id="server-preferences"></div>
+      </section>`}
       <section class="card panel settings-card">
         <div class="panel-head"><div><h2>О панели</h2><p>Состояние и версия</p></div><span class="server-badge"><span class="status-dot good"></span> AWG</span></div>
         <div class="detail-list" id="about-settings"></div>
       </section>
     </div>`;
   $('[data-action="change-password"]').addEventListener('click',()=>editPassword(state.account));
+  AWGEvents.settings(eventContext());
   if(isAdmin()){
     $('[data-action="create-account"]').addEventListener('click',createAccount);
     loadAccounts();

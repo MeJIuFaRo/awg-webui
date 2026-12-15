@@ -126,6 +126,8 @@ func run() error {
 		return agentMain()
 	case "web":
 		return webMain()
+	case "events":
+		return eventsMain()
 	case "init":
 		return initialize()
 	case "password":
@@ -135,10 +137,13 @@ func run() error {
 		}
 		fmt.Println(password)
 		return nil
-	case "check-agent", "check-dns", "check-web":
+	case "check-agent", "check-dns", "check-web", "check-events":
 		path := sockAgent
 		if os.Args[1] == "check-dns" {
 			path = sockDNS
+		}
+		if os.Args[1] == "check-events" {
+			path = eventSocket
 		}
 		client := unixClient(path)
 		url := "http://local/health"
@@ -157,11 +162,11 @@ func run() error {
 		}
 		return nil
 	default:
-		return errors.New("usage: /app init|agent|web|password|check-{agent,dns,web}")
+		return errors.New("usage: /app init|agent|web|events|password|check-{agent,dns,web,events}")
 	}
 }
 func main() {
 	if e := run(); e != nil {
-		log.Fatal(e)
+		log.Fatal("ERROR ", e)
 	}
 }

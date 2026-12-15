@@ -85,7 +85,7 @@
     // Animate the contents, never the outer dialog or its focus trap.
     dismissAt=fx.at(dialog,.5,.5);
     enter(dialog.querySelector('.modal-inner'),22);
-    lift(canvas,!!dialog.querySelector('sakuga-input,sakuga-checkbox,sakuga-progress'));
+    lift(canvas,!!dialog.querySelector('sakuga-input,sakuga-checkbox,sakuga-select,sakuga-progress'));
     lift(toasts,toasts.childElementCount>0);
     protectQR();
   }
@@ -113,7 +113,7 @@
   // shadow buttons participate. The vendor button and toggle own their hits.
   function control(e) {
     const path=e.composedPath();
-    if (path.some(n=>n.matches?.('sakuga-toggle,sakuga-button,sakuga-stepper,sakuga-hold-button,sakuga-dial,sakuga-tabs,sakuga-dropzone,sakuga-tooltip,sakuga-checkbox,sakuga-input,sakuga-slider,sakuga-accordion,sakuga-copy,.peer-menu-trigger'))) return;
+    if (path.some(n=>n.matches?.('sakuga-toggle,sakuga-button,sakuga-stepper,sakuga-hold-button,sakuga-dial,sakuga-tabs,sakuga-dropzone,sakuga-tooltip,sakuga-checkbox,sakuga-input,sakuga-slider,sakuga-accordion,sakuga-select,sakuga-copy,.peer-menu-trigger'))) return;
     const el=path.find(n=>n.matches?.('button,a[href]'));
     if (!el || el.disabled || el.matches('.handle,.profile-qr-action')) return;
     return el;

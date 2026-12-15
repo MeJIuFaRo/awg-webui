@@ -6,7 +6,7 @@ set -eu
 umask 077
 volumes="identity state auth dnsdata certificates proxy"
 contents=$(tar tzf "$1")
-for v in traffic wgcf-state masque-state masque-account; do
+for v in traffic wgcf-state masque-state masque-account events; do
   if echo "$contents" | grep -Fqx "$v/"; then
     volumes="$volumes $v"
   fi

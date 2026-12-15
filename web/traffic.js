@@ -6,15 +6,15 @@
     [720, '12 ч'], [1440, '24 ч'], [10080, '7 дней'], [43200, '30 дней']
   ]);
   const summaries = new Map();
-  const day = new Intl.DateTimeFormat('ru-RU', {day:'2-digit', month:'2-digit'});
+  const day = {format:time => AWGClock.format(time,{day:'2-digit', month:'2-digit'})};
   const MAX_AGE = 720 * 60000;
   const GAP = 11000;
   const STALE = 18000;
   const $ = sel => document.querySelector(sel);
   const number = new Intl.NumberFormat('ru-RU', {maximumFractionDigits:2});
   const fine = new Intl.NumberFormat('ru-RU', {maximumFractionDigits:5});
-  const clock = new Intl.DateTimeFormat('ru-RU', {hour:'2-digit', minute:'2-digit',hourCycle:'h23'});
-  const precise = new Intl.DateTimeFormat('ru-RU', {day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
+  const clock = {format:time => AWGClock.format(time,{hour:'2-digit', minute:'2-digit',hourCycle:'h23'})};
+  const precise = {format:time => AWGClock.format(time,{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'})};
   let history = [], now = 0, period = 720, loading = false, failed = false, generation = 0;
   let observer, selected = null, displayed = [], request, plotEnd = 0, stepMs = 6000, client = null;
 
@@ -93,7 +93,7 @@
   function controls() {
     return '<div class="chart-toolbar"><div class="periods" role="group" aria-label="Интервал графика">' +
       Array.from(PERIODS, ([n,label]) => '<button type="button" data-period="'+n+'" aria-pressed="'+(period===n)+'">'+label+'</button>').join('') +
-      '</div><span class="chart-local">Местное время</span></div>';
+      '</div><span class="chart-local">'+AWGClock.label()+'</span></div>';
   }
   function mount() {
     observer?.disconnect();
@@ -194,7 +194,7 @@
     const summary = summaries.get(period);
     const long = period > 720;
     stepMs = summary?.stepMs || 6000;
-    plotEnd = Math.max(now, summary?.now || 0) || Date.now();
+    plotEnd = Math.max(now, summary?.now || 0) || AWGClock.now();
     const end = plotEnd, span = period*60000, start = end-span;
     const width = Math.max(plot.clientWidth,1);
     const divisions = width>=470 && period!==15 ? (period===10080 ? 7 : 6) : width>=275 || period===15 ? 3 : 2;
@@ -202,7 +202,7 @@
     const label = t => period>1440 ? day.format(t) : clock.format(t)+(period===1440?'<br>'+day.format(t):'');
     $('#chart-axis').innerHTML=ticks.map((t,i)=>'<time datetime="'+new Date(t).toISOString()+'" title="'+precise.format(t)+'" style="left:'+(100*i/divisions)+'%">'+label(t)+'</time>').join('');
     $('#chart-axis').classList.toggle('two-lines', period===1440);
-    $('.chart-local').textContent=long && summary?.stepMs ? 'Среднее за '+stepMs/60000+' мин · местное время' : 'Местное время';
+    $('.chart-local').textContent=long && summary?.stepMs ? 'Среднее за '+stepMs/60000+' мин · '+AWGClock.label() : AWGClock.label();
     $('#chart-vertical').setAttribute('d', ticks.map((_,i)=>'M'+(600*i/divisions)+' 0V200').join(' '));
     displayed = (long ? summary?.points || [] : history).filter(p=>p.time>=start && p.time<=end);
     const latest = displayed.at(-1);

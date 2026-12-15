@@ -28,10 +28,10 @@
     if (typeof data?.host !== 'string' || typeof data.created !== 'string' || isNaN(created.getTime()) ||
         ![data.clients,data.accounts].every(n => Number.isSafeInteger(n) && n >= 0) ||
         typeof data.warpNeedsConsent !== 'boolean') throw new Error(invalid);
-    const date = created.toLocaleString('ru-RU', {timeZone:'UTC',dateStyle:'short',timeStyle:'short'});
+    const date = AWGClock.format(created, {dateStyle:'short',timeStyle:'short'});
     return `<dl class="backup-info">
       <div><dt>Сервер в архиве</dt><dd>${esc(data.host)}</dd></div>
-      <div><dt>Дата создания</dt><dd>${date} UTC</dd></div>
+      <div><dt>Дата создания</dt><dd>${esc(date)} · ${esc(AWGClock.label())}</dd></div>
       <div><dt>Клиентов</dt><dd>${data.clients}</dd></div>
       <div><dt>Учётных записей</dt><dd>${data.accounts}</dd></div>
       <div><dt>WARP</dt><dd>${data.warpEnabled ? 'Включится автоматически' : 'Выключен'}</dd></div>

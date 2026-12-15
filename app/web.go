@@ -143,6 +143,15 @@ func (s *webServer) proxy(client *http.Client) http.HandlerFunc {
 			return
 		}
 		req.Header.Set("Content-Type", "application/json")
+		if r.Pattern == "GET /api/v1/events" {
+			req.URL.RawQuery = r.URL.RawQuery
+		}
+		if strings.HasPrefix(r.URL.Path, "/api/v1/time") {
+			// Only the authenticated session can select a user's time zone.
+			who := currentAccount(r)
+			req.Header.Set("X-Panel-Account", who.ID)
+			req.Header.Set("X-Panel-Role", who.Role)
+		}
 		resp, e := client.Do(req)
 		if e != nil {
 			failure(w, 503, "Сервис временно недоступен")
@@ -209,6 +218,11 @@ func (s *webServer) handler() http.Handler {
 	}
 	for _, p := range dnsRoutes {
 		mux.HandleFunc(p, s.proxy(dnsClient))
+	}
+	events := unixClient(eventSocket)
+	events.Timeout = 13 * time.Second
+	for _, p := range eventRoutes {
+		mux.HandleFunc(p, s.proxy(events))
 	}
 	public := http.NewServeMux()
 	public.Handle("/api/", s.authorize(mux))
