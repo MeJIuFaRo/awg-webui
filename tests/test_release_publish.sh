@@ -12,7 +12,7 @@ trap 'rm -rf -- "$RUNNER_TEMP"' EXIT
 out=$RUNNER_TEMP/release
 mkdir "$out"
 python3 -B scripts/release.py --compose > "$out/docker-compose.yaml"
-if cmp -s docker-compose.yaml "$out/docker-compose.yaml"; then exit 1; fi
+cmp docker-compose.yaml "$out/docker-compose.yaml"
 cp config/.env.example "$out/env.example"
 printf 'sample' >"$out/sources-$TAG.tar.gz"
 printf 'release notes' >"$out/NOTES.md"
@@ -48,8 +48,8 @@ if TEST_REF=wrong bash "$publish"; then exit 1; fi
 if TEST_RELEASE=draft bash "$publish"; then exit 1; fi
 if GITHUB_EVENT_NAME=pull_request bash "$publish"; then exit 1; fi
 if GITHUB_REF=refs/heads/feature bash "$publish"; then exit 1; fi
-# A floating Compose must be rejected even when its checksum was recomputed.
-cp docker-compose.yaml "$out/"
+# Recomputing checksums must not allow replacing latest with a versioned image.
+sed "s|mejiufaro/awg-webui:latest|mejiufaro/awg-webui:$TAG|" docker-compose.yaml > "$out/docker-compose.yaml"
 (cd "$out" && sha256sum docker-compose.yaml env.example "sources-$TAG.tar.gz" > SHA256SUMS)
 if bash "$publish"; then exit 1; fi
 test ! -e "$call"

@@ -62,20 +62,19 @@ def read_services(compose):
     return json.loads(raw)["services"]
 
 
-def pin_compose(compose, tag, digests):
-    """Keep the original YAML and its runtime substitutions intact."""
+def release_compose(compose):
+    """Validate image references without rewriting the installation template."""
     text = compose.decode("utf-8")
     images = {}
-    for role, digest in digests.items():
+    for role, expected in IMAGE_COUNTS.items():
         repo = IMAGE if role == "web" else f"{IMAGE}-{role}"
-        images[role] = f"{repo}:{tag}@{digest}"
-        text, count = re.subn(rf"(?m)^(    image: +){re.escape(repo)}:latest(?=[ \t]*(?:#.*)?\r?$)",
-                              rf"\g<1>{images[role]}", text)
-        if count != IMAGE_COUNTS[role]:
+        images[role] = f"{repo}:latest"
+        # A variable defaulting to latest could resolve differently on another host.
+        pattern = rf"(?m)^    image: +{re.escape(images[role])}[ \t]*(?:#.*)?\r?$"
+        if len(re.findall(pattern, text)) != expected:
             raise ValueError(f"Unexpected number of {repo}:latest image lines")
 
-    pinned = text.encode("utf-8")
-    services = read_services(pinned)
+    services = read_services(compose)
     if set(services) != set(SERVICES) | {"unbound"}:
         raise ValueError("Unexpected service set in Compose")
     for service, role in SERVICES.items():
@@ -83,7 +82,7 @@ def pin_compose(compose, tag, digests):
             raise ValueError(f"Unexpected image for {service}")
     if not re.fullmatch(rf"mvance/unbound:[^@]+@{DIGEST}", services["unbound"].get("image", "")):
         raise ValueError("Expected a digest-pinned Unbound image")
-    return pinned
+    return compose
 
 
 def candidate(before, current):
@@ -125,7 +124,7 @@ def sources(dest):
                         *sorted(p.name for p in root.iterdir())], check=True)
 
 
-def package(out, tag, pinned):
+def package(out, tag, compose_yaml):
     out.mkdir()
     template = Path("config/.env.example")
     password_lines = [line for line in template.read_bytes().splitlines()
@@ -134,7 +133,7 @@ def package(out, tag, pinned):
         raise ValueError("The password in the release template must be empty")
     compose, env = out / "docker-compose.yaml", out / "env.example"
     archive = out / f"sources-{tag}.tar.gz"
-    compose.write_bytes(pinned)
+    compose.write_bytes(compose_yaml)
     shutil.copyfile(template, env)
     sources(archive)
     sums = "".join(f"{checksum(path)}  {path.name}\n" for path in (compose, env, archive))
@@ -153,7 +152,8 @@ def notes(tag, repo):
         f"[Установка]({base}/README.md#установка) · [Обновление]({base}/README.md#обновление) · "
         "[Docker Hub](https://hub.docker.com/r/mejiufaro/awg-webui/tags)\n\n"
         "Для новой установки сохраните docker-compose.yaml и переименуйте env.example в .env. "
-        "При обновлении сохраните существующий .env и именованные тома. "
+        "Пять образов `mejiufaro` используют `:latest`. Для обновления образов выполните "
+        "`docker compose pull && docker compose up -d`. Сохраните существующий `.env` и именованные тома. "
         "Контрольные суммы файлов приведены в SHA256SUMS.\n"
     )
 
@@ -163,17 +163,17 @@ def main():
     parser.add_argument("--before", help="Compare against the previous main SHA")
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--output", type=Path, help="Build files in a new directory")
-    output.add_argument("--compose", action="store_true", help="Print only the pinned Compose YAML")
+    output.add_argument("--compose", action="store_true", help="Print the validated Compose template")
     args = parser.parse_args()
-    tag, digests = manifest(Path(MANIFEST).read_bytes())
+    tag, _ = manifest(Path(MANIFEST).read_bytes())
     if args.before is not None:
         tag = candidate(args.before, tag)
     if (args.output or args.compose) and tag:
-        pinned = pin_compose(Path("docker-compose.yaml").read_bytes(), tag, digests)
+        compose_yaml = release_compose(Path("docker-compose.yaml").read_bytes())
         if args.compose:
-            sys.stdout.buffer.write(pinned)
+            sys.stdout.buffer.write(compose_yaml)
         else:
-            package(args.output, tag, pinned)
+            package(args.output, tag, compose_yaml)
             (args.output / "NOTES.md").write_text(notes(tag, os.environ["GITHUB_REPOSITORY"]), encoding="utf-8")
     if not args.compose:
         print(f"tag={tag}")
