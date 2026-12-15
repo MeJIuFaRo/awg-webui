@@ -1,7 +1,7 @@
 // Sakuga Overdrive Tachometer Dial (<sakuga-dial>):
 // Escalating energy as you approach Overdrive — calm & rock-steady at low RPM, progressive needle vibration + crackling sparks/lightning/steam & filling redline arc as you climb through Turbo,
 // erupting into a MASSIVE Overdrive Burst (double-layer starburst + 4 Yoshinari exhaust plumes + twin roaring flames + shockwave ring + 4 anime lightning bolts + 8 Yutapon 3D cubes + ドドド!!)
-// with sustained fierce redline needle shake & live sparks at 2.0 · MAX! Works on BOTH direct gauge scrubbing AND preset buttons!
+// The AWG meter uses max="2.2" and keeps level 1 at twelve o'clock.
 (() => {
 function component(fx) {
 const { Spring, clamp, later, at, animeBolt, dialBackfire, inkBurst, yutaponCubes, puff, lines, ticks, kira, sfx } = fx;
@@ -113,6 +113,8 @@ class SakugaDial extends fx.Base {
     this.read = this.$('.read');
     this.back = this.backLayer();
 
+    this.maxLevel = this.getAttribute('max') === '2.2' ? 2.2 : 2;
+    this.gauge.setAttribute('aria-valuemax', String(this.maxLevel));
     this._val = 0.4;
     this.seq = 0;
     this._t = 0;
@@ -137,7 +139,8 @@ class SakugaDial extends fx.Base {
       let deg = (Math.atan2(dy, dx) * 180) / Math.PI + 90;
       if (deg > 180) deg -= 360;
       const u = clamp((deg - MIN_ANG) / (MAX_ANG - MIN_ANG));
-      return Math.round(u * 20) / 10;
+      const level = u <= 0.5 ? u * 2 : 1 + (u * 2 - 1) * (this.maxLevel - 1);
+      return Math.round(level * 10) / 10;
     };
     let down = false;
     this.gauge.addEventListener('pointerdown', (e) => {
@@ -155,20 +158,23 @@ class SakugaDial extends fx.Base {
     this.gauge.addEventListener('pointercancel', () => { down = false; });
   }
 
-  valToAng(v) { return MIN_ANG + (clamp(v, 0, 2) / 2) * (MAX_ANG - MIN_ANG); }
+  valToAng(v) {
+    const level = clamp(v, 0, this.maxLevel);
+    return level < 1 ? MIN_ANG * (1 - level) : MAX_ANG * ((level - 1) / (this.maxLevel - 1));
+  }
 
   tagFor(v) {
-    if (v >= 1.95) return `${v.toFixed(1)} · MAX`;
+    if (v >= this.maxLevel) return `${v.toFixed(1)} · MAX`;
     if (v >= 1.4)  return `${v.toFixed(1)} · Turbo`;
     if (v >= 1.0)  return `${v.toFixed(1)} · Rev`;
     return `${v.toFixed(1)} · Calm`;
   }
 
   updateRedArc(v) {
-    if (v >= 1.95) {
+    if (v >= this.maxLevel) {
       this.arcRed.setAttribute('d', arcD(88, 88, 67, MIN_ANG, MAX_ANG));
       this.arcRed.classList.add('show');
-    } else if (v >= 1.05) {
+    } else if (v > 1) {
       // Progressive hot-pink redline arc charging upward with the needle as you approach Overdrive!
       const tipA = Math.max(8, this.valToAng(v));
       this.arcRed.setAttribute('d', arcD(88, 88, 67, 0, tipA));
@@ -176,10 +182,10 @@ class SakugaDial extends fx.Base {
     } else {
       this.arcRed.classList.remove('show');
     }
-    this.read.classList.toggle('hot', v >= 1.95);
+    this.read.classList.toggle('hot', v >= this.maxLevel);
   }
 
-  // BIG OVERDRIVE BURST ANIMATION! Fires on both Overdrive ▶ AND manual drag all the way to 2.0 MAX!
+  // Overdrive fires when the needle reaches the configured maximum.
   triggerOverdriveBurst() {
     const c = at(this.gauge);
     this.sy.x = 0.74; this.sy.to = 1;
@@ -198,8 +204,25 @@ class SakugaDial extends fx.Base {
     sfx('dododo', c.x + 2, c.y - 96, { size: 148, rot: -0.05, life: 0.36 });
   }
 
+  // Measured samples use the unrounded level. Rounding here could trigger
+  // Overdrive before 250 Mbps or hide the first reading above 100.
+  setReading(level, settled = false) {
+    const parked = settled || level === 0 || level === 1;
+    if (this.parked === parked && this._val === level) return;
+    this.parked = parked;
+    this.setValue(level, !parked || level === this.maxLevel, true);
+    if (parked) {
+      this.ang.x = this.trailAng = this.ang.to;
+      this.sy.x = this.pop.x = 1;
+      this.ang.v = this.sy.v = this.pop.v = 0;
+      this._burstShake = this._fxAcc = 0;
+      if (level === 0) this._burstCd = 0;
+    }
+    this.frame(0);
+  }
+
   setValue(v, withFx = true, scrubbing = false) {
-    const next = clamp(Math.round(v * 10) / 10, 0, 2);
+    const next = clamp(this.maxLevel === 2 ? Math.round(v * 10) / 10 : v, 0, this.maxLevel);
     const prev = this._val;
     this._val = next;
     this.ang.to = this.valToAng(next);
@@ -209,8 +232,8 @@ class SakugaDial extends fx.Base {
 
     if (withFx) {
       const c = at(this.gauge);
-      const enteredMax = next >= 1.95 && (prev < 1.95 || !scrubbing);
-      const enteredTurbo = next >= 1.4 && next < 1.95 && (prev < 1.4 || (!scrubbing && Math.abs(next - prev) >= 0.4));
+      const enteredMax = next >= this.maxLevel && (prev < this.maxLevel || !scrubbing);
+      const enteredTurbo = next >= 1.4 && next < this.maxLevel && (prev < 1.4 || (!scrubbing && Math.abs(next - prev) >= 0.4));
 
       if (enteredMax && this._burstCd <= 0) {
         this.triggerOverdriveBurst();
@@ -260,14 +283,14 @@ class SakugaDial extends fx.Base {
       this.setValue(1.8, true);
     });
 
-    // Beat 4: MASSIVE OVERDRIVE BURST (2.0 · MAX)! Double starburst + 4 plumes + roaring flames + shockwave + 4 bolts + 8 3D cubes + ドドド!!
+    // Beat 4: Overdrive burst at MAX.
     later(445, () => {
       if (n !== this.seq) return;
       this._burstCd = 0;
-      this.setValue(2.0, true);
+      this.setValue(this.maxLevel, true);
     });
 
-    // Beat 5: OVERDRIVE ACTIVE! Needle keeps shaking fiercely at 2.0 · MAX with live crackling sparks + hot-pink glints!
+    // Beat 5: sustained shake, sparks and glints.
     later(845, () => {
       if (n !== this.seq) return;
       kira(c.x + 74, c.y - 52, { r: 17, life: 0.85 });
@@ -286,7 +309,7 @@ class SakugaDial extends fx.Base {
     const rad = degToRad(this.ang.x);
     const tipX = c.x + Math.cos(rad) * 70, tipY = c.y + Math.sin(rad) * 70;
 
-    if (heat >= 0.96) {
+    if (this._val >= this.maxLevel) {
       // OVERDRIVE MAX: continuous crackling bolts, hot-pink spark bursts, & sizzling lower vent steam!
       const side = Math.random() < 0.5 ? -1 : 1;
       const bAng = -Math.PI * 0.5 + side * (0.45 + Math.random() * 0.95);
@@ -296,7 +319,7 @@ class SakugaDial extends fx.Base {
       puff(c.x + side * 68, c.y + 20, { size: 7.5, n: 2, vx: side * 42, vy: -18, life: 0.22, layer: this.back });
       if (Math.random() < 0.35) kira(c.x + side * (62 + Math.random() * 24), c.y - 36 - Math.random() * 28, { r: 10 + Math.random() * 5, life: 0.34 });
     } else if (heat >= 0.52) {
-      // TURBO / APPROACHING OVERDRIVE (1.4 .. 1.9): crackling rim sparks, mini lightning, & speed lines!
+      // TURBO / APPROACHING OVERDRIVE: crackling rim sparks, mini lightning, & speed lines!
       ticks(tipX, tipY, { n: 2 + (heat > 0.75 ? 1 : 0), dir: rad, r: 4, len: 14 + heat * 8, fan: 0.85, life: 0.16 });
       if (heat >= 0.68 || Math.random() < 0.55) {
         const bAng = rad + (Math.random() - 0.5) * 0.55;
@@ -314,8 +337,9 @@ class SakugaDial extends fx.Base {
   }
 
   frame(dt) {
-    this._t += dt;
     if (this._burstCd > 0) this._burstCd = Math.max(0, this._burstCd - dt);
+    if (this.parked && dt > 0) return;
+    this._t += dt;
     if (this._burstShake > 0) this._burstShake = Math.max(0, this._burstShake - dt * 2.4);
 
     const a = this.ang.step(dt);
@@ -323,8 +347,10 @@ class SakugaDial extends fx.Base {
     this.trailAng += (a - this.trailAng) * Math.min(1, dt * 11);
     const delta = a - this.trailAng;
 
-    // Continuous escalating heat (0 at Calm <= 0.75 → 1.0 at Overdrive 2.0 MAX!)
-    const heat = clamp((this._val - 0.75) / 1.25);
+    // Keep the original Turbo threshold and stretch the top end to MAX.
+    const heat = this.parked ? 0 : this._val <= 1.4
+      ? clamp((this._val - 0.75) / 1.25)
+      : 0.52 + 0.48 * (this._val - 1.4) / (this.maxLevel - 1.4);
     let jitterDeg = 0;
     if (heat > 0.02 || this._burstShake > 0.01) {
       const freq = 34 + heat * 36;
@@ -336,7 +362,10 @@ class SakugaDial extends fx.Base {
       ) * amp;
     }
 
-    const renderA = a + jitterDeg;
+    // Neither spring overshoot nor vibration may cross the centre or stops.
+    const renderA = this._val > 1
+      ? clamp(a + jitterDeg, 0.01, MAX_ANG)
+      : clamp(a + jitterDeg, MIN_ANG, 0);
     this.ptr.setAttribute('transform', `translate(88 88) rotate(${renderA.toFixed(2)})`);
 
     // Crisp visual needle-shake echo & vibration arcs flanking the roaring needle as heat climbs!
@@ -370,9 +399,9 @@ class SakugaDial extends fx.Base {
       this.smL.style.opacity = '0';
     }
 
-    // Escalating live ambient effects as dial gets closer to Overdrive (and roaring at 2.0 MAX!)
+    // Escalating live ambient effects as the dial approaches Overdrive.
     if (heat >= 0.16 && document.visibilityState === 'visible') {
-      const interval = heat >= 0.96 ? 0.13 : (0.42 - heat * 0.28);
+      const interval = this._val >= this.maxLevel ? 0.13 : (0.42 - heat * 0.28);
       this._fxAcc += dt;
       if (this._fxAcc >= interval) {
         this._fxAcc = 0;

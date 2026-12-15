@@ -15,13 +15,17 @@ awg-speed sakuga-dial::part(gauge){width:100%;height:auto;aspect-ratio:176/148;l
 awg-speed .speed-range{display:flex;justify-content:space-between;margin-top:-6px;color:var(--speed-muted);font:700 10px/1.2 var(--font-body);font-variant-numeric:tabular-nums}
 awg-speed .speed-range span{width:30%}
 awg-speed .speed-range [data-speed-mid]{position:absolute;top:0;left:35%}
+awg-speed .speed-gauge[data-max]::after{
+  content:"MAX";position:absolute;bottom:6px;left:50%;transform:translateX(-50%);
+  font:900 11px/1 var(--font-heading);letter-spacing:.08em;color:var(--sk-acc)
+}
 awg-speed .speed-reading{display:flex;align-items:baseline;justify-content:center;gap:5px;margin-top:3px;color:var(--speed-accent);font-variant-numeric:tabular-nums}
 awg-speed .speed-reading strong{font-size:30px;line-height:1;font-weight:800;letter-spacing:-1px}
 awg-speed .speed-reading span{font-size:11px;font-weight:750}
 awg-speed .speed-phase{display:block;margin-top:7px;color:var(--speed-muted);font-size:10px;line-height:1.4}
-/* The cloud and completion check are drawn on the shared Sakuga canvas above the bar. */
+/* Reserve space for the cloud and check inside the scrolling progress layer. */
 awg-speed sakuga-progress{grid-column:1/-1;justify-self:center;--sk-progress-width:min(280px,100%);--sk-fill:var(--speed-accent);overflow:clip;overflow-clip-margin:12px;font-family:var(--font-body)}
-awg-speed sakuga-progress::part(progress){padding:86px 0 5px}
+awg-speed sakuga-progress::part(progress){padding:96px 0 5px}
 awg-speed sakuga-progress::part(bar){height:24px;border-width:2px}
 awg-speed sakuga-progress::part(label){margin:46px auto 0;padding:2px 9px;border-width:2px;box-shadow:3px 3px 0 var(--sk-fill);font:800 13px/1.2 var(--font-body);font-variant-numeric:tabular-nums}
 awg-speed .speed-results{grid-area:1/2;min-width:0;display:grid;gap:8px}
@@ -31,15 +35,35 @@ awg-speed .speed-result-icon.up{background:color-mix(in srgb,var(--sk-acc) 15%,v
 awg-speed .speed-result>div{min-width:0}awg-speed .speed-result small{display:block;color:var(--speed-muted);font-size:10px;line-height:1.2}
 awg-speed .speed-result strong{display:inline-block;margin-top:4px;color:var(--speed-ink);font-size:16px;line-height:1.15;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 awg-speed .speed-result em{display:block;margin-top:2px;color:var(--speed-muted);font-size:9px;font-style:normal;line-height:1.2}
-awg-speed .speed-bottom{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:18px;padding-top:15px;border-top:1px solid var(--speed-line)}
-awg-speed .speed-note{display:flex;align-items:flex-start;gap:7px;min-width:0;color:var(--speed-muted);font-size:10px;line-height:1.45}
-awg-speed .speed-note>span:first-child{color:var(--speed-accent);font-size:14px;line-height:1}
-awg-speed .speed-note b{color:var(--speed-ink)}awg-speed .speed-actions{flex:none}
+awg-speed .speed-bottom{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:14px;margin-top:18px;padding-top:15px;border-top:1px solid var(--speed-line)}
+awg-speed .speed-duration{display:flex;align-items:center;justify-content:space-between;gap:10px;flex:1 1 255px;min-width:0}
+awg-speed .speed-duration-copy{min-width:0;overflow-wrap:anywhere}
+awg-speed .speed-duration-label{display:block;font:800 13px/1.35 var(--font-heading)}
+awg-speed .speed-duration small{display:block;margin-top:3px;color:var(--speed-muted);font:11px/1.4 var(--font-body)}
+awg-speed sakuga-stepper{display:block;flex:none;width:min(128px,100%)}
+awg-speed sakuga-stepper::part(stepper){
+  width:100%;padding:3px;gap:0;justify-content:space-between;border:1.5px solid var(--sk-btn-line);
+  box-shadow:2px 3px 0 var(--sk-soft);background:var(--sk-card);color:var(--sk-ink)
+}
+awg-speed sakuga-stepper::part(cap){width:38px;height:38px;font:800 21px/1 var(--font-heading)}
+awg-speed sakuga-stepper::part(cap):enabled:hover{background:var(--sk-soft)}
+awg-speed sakuga-stepper::part(readout){min-width:0;gap:0;font:900 17px/1 var(--font-heading);font-variant-numeric:tabular-nums}
+awg-speed sakuga-stepper::part(num){min-width:23px}
+awg-speed sakuga-stepper::part(br){display:none}
+awg-speed .speed-note{margin:14px 0 0;color:var(--speed-muted);font-size:10px;line-height:1.45}
+awg-speed .speed-actions{flex:none}
 awg-speed .speed-start::part(button){padding:12px 15px;border:1px solid var(--speed-line);border-radius:9px;background:var(--surface,#fff);color:var(--speed-ink);box-shadow:none;font:750 11px/1.1 var(--font-heading);letter-spacing:0;white-space:nowrap}
 awg-speed .speed-cancel{min-height:38px;padding:0 12px;font-size:11px}
 awg-speed .speed-message{min-height:1.4em;margin:10px 0 0;color:var(--speed-muted);font-size:10px;line-height:1.45;overflow-wrap:anywhere}
 awg-speed .speed-message.error{color:var(--red,#cb6469)}
-@container (max-width:390px){awg-speed .speed-main{grid-template-columns:1fr;gap:12px}awg-speed .speed-results{grid-area:auto;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}awg-speed .speed-result{display:block;padding:9px 7px}awg-speed .speed-result-icon{margin-bottom:7px}awg-speed .speed-result strong{font-size:14px}awg-speed .speed-bottom{align-items:flex-start;flex-direction:column}awg-speed .speed-actions{width:100%}awg-speed .speed-start,awg-speed .speed-cancel{width:100%}awg-speed .speed-start::part(button){width:100%;justify-content:center}}
+@container (max-width:390px){awg-speed .speed-main{grid-template-columns:1fr;gap:12px}awg-speed .speed-results{grid-area:auto;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}awg-speed .speed-result{display:block;padding:9px 7px}awg-speed .speed-result-icon{margin-bottom:7px}awg-speed .speed-result strong{font-size:14px}}
+@container (max-width:430px){
+  awg-speed .speed-duration{width:100%;flex:auto}
+  awg-speed sakuga-stepper::part(cap){width:42px;height:42px}
+  awg-speed .speed-actions,awg-speed .speed-start,awg-speed .speed-cancel{width:100%}
+  awg-speed .speed-start::part(button){width:100%;justify-content:center}
+}
+@container (max-width:260px){awg-speed .speed-duration{flex-direction:column;text-align:center}}
 @container (max-width:245px){awg-speed .speed-results{grid-template-columns:1fr}awg-speed .speed-result{display:flex}awg-speed .speed-result-icon{margin:0}}
 @container (max-width:220px){
   awg-speed .speed-main{grid-template-columns:minmax(0,1fr)}
@@ -50,8 +74,9 @@ awg-speed .speed-message.error{color:var(--red,#cb6469)}
 }
 @media(prefers-reduced-motion:reduce){
   awg-speed *{animation:none!important;transition:none!important}
-  awg-speed sakuga-dial,awg-speed .speed-range{display:none}
+  awg-speed sakuga-dial,awg-speed .speed-range,awg-speed .speed-gauge[data-max]::after{display:none}
   awg-speed .speed-gauge{padding-top:0}
   awg-speed sakuga-progress::part(progress){padding-top:0}
   awg-speed sakuga-progress::part(label){margin-top:8px;transform:none!important}
+  awg-speed sakuga-stepper::part(stepper),awg-speed sakuga-stepper::part(num),awg-speed sakuga-stepper::part(cap){transform:none!important}
 }
