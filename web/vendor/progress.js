@@ -9,12 +9,19 @@
 (() => {
 function component(fx) {
 const { Spring, clamp, lerp, rnd, at, esc, persist, blob, shape, puff, lines, ticks, burst, shards, sfx } = fx;
+// The shared clock retains registered canvases. Reuse a detached speed layer
+// instead of retaining a new settings page on every visit.
+const spareLayers = [];
 const LOBES = [[0, -0.95, 1], [0.78, -0.55, 0.74], [-0.72, -0.78, 0.72], [0.36, -1.7, 0.7], [-0.4, -1.62, 0.62], [1.1, -1.32, 0.52], [-1.18, -0.28, 0.52], [0.62, 0.3, 0.5], [-0.86, 0.5, 0.52], [-1.5, 0.82, 0.38], [-2.05, 1.0, 0.24], [0.16, 0.72, 0.4]];
 
 class SakugaProgress extends fx.Base {
   static observedAttributes = ['value', 'label'];
   static css = `
     :host { display: block; width: var(--sk-progress-width, 280px); max-width: 100%; }
+    :host([data-speed-progress]) canvas.back { top:-10px; left:-12px; width:calc(100% + 24px); height:calc(100% + 10px); }
+    @media (prefers-reduced-motion: reduce) {
+      :host([data-speed-progress]) canvas.back { display:none; }
+    }
     .prog { position: relative; padding-top: 70px; }
     :host([demo]) .prog { cursor: pointer; }
     .bar { position: relative; height: 38px; border: 4px solid var(--sk-ink); border-radius: 19px; background: var(--sk-card); overflow: hidden; }
@@ -33,20 +40,91 @@ class SakugaProgress extends fx.Base {
     this.goal = n;
   }
   reset() { this.clear(); this.p = 0; this.goal = 0; }
-  clear() { this.doneAt = 0; this.said = false; }
+  clear() {
+    this.doneAt = 0; this.said = false;
+    if (!this.local) return;
+    this.clearParticles();
+    this.acc = this.spd = 0;
+    for (const spring of [this.size, this.lag, this.ck, this.rest, ...this.peb.map(q => q.lift)]) {
+      spring.x = spring.v = spring.to = 0;
+    }
+    this.tag.x = this.tag.to = 1; this.tag.v = 0;
+  }
+  clearParticles() {
+    this.local.live = this.local.live.filter(p => p === this.layer);
+  }
+  effectScale(b) {
+    // At high panel zoom the check, spark and lettering need about 180 CSS px.
+    if (!this.local) return 1;
+    return this.bar.offsetHeight ? Math.min(b.h / this.bar.offsetHeight, b.w / 180) : 0;
+  }
   setup() {
-    this.box = this.$('.prog'); this.bar = this.$('.bar'); this.pct = this.$('.pct'); this.back = this.backLayer();
+    this.box = this.$('.prog'); this.bar = this.$('.bar'); this.pct = this.$('.pct');
     this.p = 0; this.goal = clamp(+this.getAttribute('value') || 0); this.doneAt = 0; this.said = false; this.t = 0; this.acc = 0; this.spd = 0; this.lastPct = ''; this.vis = false;
     this.lobes = LOBES.map(([x, y, r], i) => ({ x, y, r, ph: rnd(6.28), w: rnd(1.4, 2.6), i }));
     this.peb = [0.14, 0.31, 0.5, 0.69, 0.87].map((u) => ({ u, s: rnd(3.4, 5.6), ph: rnd(6.28), rot: rnd(-0.5, 0.5), lift: new Spring(0, 70, 7), pts: [[-1, 0.4], [-0.5, -0.8], [0.5, -1], [1, 0.1], [0.3, 0.9]].map(([x, y]) => [x * rnd(0.8, 1.2), y * rnd(0.8, 1.2)]) }));
     this.size = new Spring(0, 90, 13); this.lag = new Spring(0, 120, 16); this.ck = new Spring(0, 260, 13); this.tag = new Spring(1, 500, 13); this.rest = new Spring(0, 160, 14);
     this.box.addEventListener('click', () => { if (this.hasAttribute('demo')) this.reset(); });
   }
-  connectedCallback() { super.connectedCallback(); if (this.ready && !this.layer) this.layer = persist((k, tt, dt) => this.paint(tt, dt)); }
-  disconnectedCallback() { super.disconnectedCallback(); if (this.layer) { this.layer.dead = true; this.layer = null; } }
+  connectedCallback() {
+    super.connectedCallback();
+    if (!this.ready || this.layer) return;
+    if (this.hasAttribute('data-speed-progress')) {
+      this.local = this.back = spareLayers.pop() || this.backLayer();
+      this.root.prepend(this.back.c);
+    } else {
+      this.back ??= this.backLayer();
+    }
+    // A fixed viewport canvas can lag behind compositor-driven touch scrolling.
+    // The local canvas travels with the bar even between animation frames.
+    this.layer = persist((k, tt, dt) => this.paint(tt, dt), this.local);
+  }
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    if (this.layer) { this.layer.dead = true; this.layer = null; }
+    if (this.local) {
+      this.local.live.length = 0;
+      this.local.dirty = false;
+      this.local.c.remove();
+      this.local.c.width = this.local.c.height = 0;
+      spareLayers.push(this.local);
+      this.local = this.back = null;
+    }
+  }
+
+  // The core's lettering and ticks draw on the viewport only. Use its
+  // pre-rendered lettering and line primitives on the speed layer instead.
+  word(name, x, y, options) {
+    if (!this.local) return sfx(name, x, y, options);
+    if (fx.calm) return;
+    const image = fx.paint(name);
+    if (!image) return;
+    const spring = new Spring(0.2, 520, 17);
+    spring.to = 1;
+    const size = options.size * fx.tune.sfxSize * fx.tune.fxScale / fx.words[name][0];
+    fx.add(options.life, (k, t, dt) => {
+      const sc = spring.step(dt) * (1 - fx.inn(clamp((k - 0.85) / 0.15))) * size;
+      const g = fx.g;
+      g.translate(x, y); g.rotate(options.rot + Math.sin(t * 6) * 0.03);
+      g.drawImage(image, -image.width * sc / 2, -image.height * sc / 2, image.width * sc, image.height * sc);
+    }, this.local);
+  }
+  accents(x, y, options) {
+    if (!this.local) return ticks(x, y, options);
+    lines(x, y, {...options, spread:5, col:fx.P.accent, layer:this.local});
+  }
   // the ground, the pebbles, the cloud and the check: drawn every frame on the effects layer
   paint(tt, dt) {
-    if (!this.vis) return; const g = fx.g, P = fx.P, b = at(this.bar), L = b.x - b.w / 2, R = b.x + b.w / 2, p = this.p, done = this.doneAt, lead = L + 4 + (b.w - 8) * p, cy = b.y, gy = cy + b.h / 2 + 30;
+    if (!this.vis || fx.calm) return;
+    const g = fx.g, P = fx.P, b = at(this.bar);
+    if (this.local) {
+      // Draw in the same CSS pixels as the padding above and below the bar.
+      const scale = this.effectScale(b);
+      if (!scale) return;
+      g.translate(b.x,b.y); g.scale(scale,scale); g.translate(-b.x,-b.y);
+      b.w /= scale; b.h /= scale;
+    }
+    const L = b.x - b.w / 2, R = b.x + b.w / 2, p = this.p, done = this.doneAt, lead = L + 4 + (b.w - 8) * p, cy = b.y, gy = cy + b.h / 2 + 30;
     const reach = clamp(p * 1.25 + (done ? 1 : 0)), gx1 = lerp(L + 10, R - 10, reach);   // the ground draws itself out under the fill
     if (reach > 0.02) { g.strokeStyle = P.line; g.lineWidth = 1.4; g.beginPath(); g.moveTo(L + 10, gy); g.lineTo(gx1, gy); for (let x = L + 26; x < gx1 - 6; x += 37) { g.moveTo(x, gy); g.lineTo(x + 3, gy - 4); g.moveTo(x + 5, gy); g.lineTo(x + 6.5, gy - 2.5); } g.stroke(); }
     for (const q of this.peb) {   // a pebble lifts when the edge goes over it and drops when the load is done
@@ -58,8 +136,10 @@ class SakugaProgress extends fx.Base {
     this.rest.to = done ? 1 : 0; const rs = Math.max(0, this.rest.step(dt));   // the two small clouds left on the ground when it is over
     if (rs > 0.02) for (const [x, d] of [[L + 34, -1], [R - 40, 1]]) { blob([[x, gy - 9 * rs, 8 * rs], [x + 8 * d, gy - 6 * rs, 6 * rs], [x - 6 * d, gy - 5 * rs, 5.5 * rs], [x + 2 * d, gy - 15 * rs, 5.5 * rs]].map(([cx, cyy, r], n) => [cx, cyy, r * (1 + Math.sin(tt * 3 + n) * 0.06)]), 1.3, true, { lx: 1, arcs: true }); g.strokeStyle = P.line; g.lineWidth = 1.4; g.beginPath(); g.moveTo(x + d * 18, gy - 6); g.lineTo(x + d * 25, gy - 6); g.moveTo(x + d * 19, gy - 1.5); g.lineTo(x + d * 23, gy - 1.5); g.stroke(); }
     this.size.to = done || p < 0.015 ? 0 : 10 + 25 * Math.sqrt(p); this.lag.to = this.spd; const S = Math.max(0, this.size.step(dt)), drag = this.lag.step(dt);   // the cloud
+    // Let the rolling cloud settle inside the bar at either end of its travel.
+    const cloudX = this.local ? clamp(lead + 3, L + 2.5 * S - 8, R - 1.9 * S + 8) : lead + 3;
     if (S > 0.6) blob(this.lobes.map((l) => { const boil = 1 + 0.16 * Math.sin(tt * l.w + l.ph), roll = 0.82 + 0.22 * Math.sin(tt * 2.6 - l.i * 0.9);   // lobes swell in turn, so it reads as rolling forward
-      return [lead + 3 + (l.x + Math.cos(tt * l.w * 0.7 + l.ph) * 0.1 - drag * 1.6 * Math.max(0, -l.y) * 0.5) * S, cy - 3 + (l.y + Math.sin(tt * l.w * 0.7 + l.ph) * 0.1) * S, l.r * S * boil * roll]; }), 1.6, true, { lx: 1, arcs: true, deep: 1.7 });
+      return [cloudX + (l.x + Math.cos(tt * l.w * 0.7 + l.ph) * 0.1 - drag * 1.6 * Math.max(0, -l.y) * 0.5) * S, cy - 3 + (l.y + Math.sin(tt * l.w * 0.7 + l.ph) * 0.1) * S, l.r * S * boil * roll]; }), 1.6, true, { lx: 1, arcs: true, deep: 1.7 });
     this.ck.to = done ? 1 : 0; const c = Math.max(0, this.ck.step(dt));   // the check
     if (c > 0.02) { const x = b.x + 4, y = cy - b.h / 2 - 56; g.save(); g.translate(x, y); g.rotate((1 - c) * -0.5); g.scale(c, c);
       g.save(); g.strokeStyle = P.accent; g.lineWidth = 9; g.lineJoin = 'miter'; g.lineCap = 'butt'; g.beginPath(); g.moveTo(-28, 2); g.lineTo(-8, 22); g.lineTo(30, -26); g.stroke();
@@ -72,20 +152,44 @@ class SakugaProgress extends fx.Base {
     if (demo && !this.doneAt) this.goal = Math.min(1, this.goal + dt * (0.14 + 0.115 * Math.sin(this.t * 2.1) + 0.07 * Math.sin(this.t * 4.7)));   // it loads in surges, not at one speed
     const was = this.p; if (!this.doneAt && this.p < this.goal) this.p = Math.min(this.goal, this.p + dt * clamp((this.goal - this.p) * 3, 0.12, 0.9));
     this.spd = lerp(this.spd, dt > 0 ? (this.p - was) / dt : 0, Math.min(1, dt * 8));
-    const b = at(this.bar), L = b.x - b.w / 2, lead = L + 4 + (b.w - 8) * this.p, top = b.y - b.h / 2, p = this.p, spd = this.spd;
+    const b = at(this.bar), L = b.x - b.w / 2, top = b.y - b.h / 2, p = this.p, spd = this.spd;
+    const layer = this.local, unit = this.effectScale(b);
+    const lead = L + 4 * unit + (b.w - 8 * unit) * p;
     if (!this.doneAt && this.vis) {
-      if (p > 0.06 && spd > 0.02) { this.acc += dt * (4 + spd * 60);   // wisps torn off the back of the cloud, and the lines of its speed
-        while (this.acc > 1) { this.acc -= 1; const S = 10 + 25 * Math.sqrt(p);
-          if (Math.random() < 0.5) puff(lead - S * rnd(0.9, 1.6), top - S * rnd(0.1, 0.9), { size: rnd(3, 5.5) + p * 3, n: 2, vx: -rnd(40, 90), vy: rnd(-12, 4), life: rnd(0.4, 0.7) });
-          else lines(lead - S * 1.4, top - S * rnd(0.2, 1.3), { n: 1, dir: Math.PI, len: 30 + spd * 160, spread: 3, life: 0.3 });
-          if (Math.random() < 0.16) ticks(lead + S * 1.1, top - S * 1.5, { dir: -0.7, n: 3, r: 4, len: 8, life: 0.35 }); } }
-      if (!this.said && p > 0.3 && p < 0.9) { this.said = true; sfx('gogo', b.x - 34, top - 66, { size: 150, rot: -0.1, life: 2.9 }); ticks(b.x + 52, top - 84, { dir: -0.5, n: 2, r: 4, len: 10, life: 0.6 }); ticks(L + 8, top - 40, { dir: Math.PI + 0.3, n: 2, r: 4, len: 10, life: 0.6 }); }
+      if (p > 0.06 && spd > 0.02) {
+        this.acc += dt * (4 + spd * 60);
+        while (this.acc > 1) {
+          this.acc -= 1;
+          const S = (10 + 25 * Math.sqrt(p)) * unit;
+          if (Math.random() < 0.5) puff(lead - S * rnd(0.9, 1.6), top - S * rnd(0.1, 0.9), { size: (rnd(3, 5.5) + p * 3) * unit, n: 2, vx: -rnd(40, 90), vy: rnd(-12, 4), life: rnd(0.4, 0.7), layer });
+          else lines(lead - S * 1.4, top - S * rnd(0.2, 1.3), { n: 1, dir: Math.PI, len: (30 + spd * 160) * unit, spread: 3, life: 0.3, layer });
+          if (Math.random() < 0.16) this.accents(lead + S * 1.1, top - S * 1.5, { dir: -0.7, n: 3, r: 4, len: 8, life: 0.35 });
+        }
+      }
+      if (!this.said && p > 0.3 && p < 0.9) {
+        this.said = true;
+        this.word('gogo', b.x - (layer ? 14 : 34) * unit, top - (layer ? 52 : 66) * unit, { size: (layer ? 104 : 150) * unit, rot: -0.1, life: 2.9 });
+        this.accents(b.x + 52 * unit, top - 84 * unit, { dir: -0.5, n: 2, r: 4, len: 10, life: 0.6 });
+        this.accents(L + 8 * unit, top - 40 * unit, { dir: Math.PI + 0.3, n: 2, r: 4, len: 10, life: 0.6 });
+      }
     }
-    if (!this.doneAt && p >= 1) {   // the end: a burst behind the bar, ドン!, clouds all round
-      this.doneAt = this.t; const R = b.x + b.w / 2;
-      if (this.vis) { burst(R - 74, b.y, { r: 92, spikes: 15, life: 0.5, layer: this.back }); burst(R - 60, b.y, { r: 40, life: 0.3 }); shards(R - 60, b.y, { n: 11, speed: 270, size: 7, life: 0.9, arc: 6.28 });
-        for (let i = 0; i < 7; i++) { const a = i / 7 * 6.28 + rnd(0.5); puff(R - 70 + Math.cos(a) * 70, b.y + Math.sin(a) * 34, { size: rnd(8, 13), n: 4, vx: Math.cos(a) * 46, vy: Math.sin(a) * 30 - 8, life: rnd(0.6, 1) }); }
-        sfx('don', b.x - 26, top - 62, { size: 170, rot: -0.12, life: 1.05 }); }
+    if (!this.doneAt && p >= 1) {
+      this.doneAt = this.t;
+      const R = b.x + b.w / 2;
+      // Short runs can finish while the mid-test lettering is still on screen.
+      if (layer) this.clearParticles();
+      if (this.vis) {
+        // Keep even the outer spikes (up to 1.75 radii) inside the speed card.
+        const impact = layer ? 0.52 * unit : 1;
+        burst(R - 74 * unit, b.y, { r: 92 * impact, spikes: 15, life: 0.5, layer: this.back });
+        burst(R - 60 * unit, b.y, { r: 40 * impact, life: 0.3, layer });
+        shards(R - 60 * unit, b.y, { n: 11, speed: 270 * impact, size: 7 * unit, life: layer ? 0.45 : 0.9, grav: 420 * impact, arc: 6.28, layer });
+        for (let i = 0; i < 7; i++) {
+          const a = i / 7 * 6.28 + rnd(0.5);
+          puff(R - 70 * unit + Math.cos(a) * 70 * impact, b.y + Math.sin(a) * 34 * impact, { size: rnd(8, 13) * unit, n: 4, vx: Math.cos(a) * 46 * impact, vy: (Math.sin(a) * 30 - 8) * impact, life: rnd(0.6, 1), layer });
+        }
+        this.word('don', b.x - (layer ? 14 : 26) * unit, top - (layer ? 47 : 62) * unit, { size: (layer ? 114 : 170) * unit, rot: -0.12, life: 1.05 });
+      }
       this.tag.x = 1.5; this.emit('sakuga:done');
     } else if (demo && this.doneAt && this.t - this.doneAt > 3.6) this.reset();
     const n = this.doneAt ? 100 : Math.floor(p * 100), key = this.doneAt ? (this.getAttribute('done-label') || 'Complete ✓') : n + '%';
