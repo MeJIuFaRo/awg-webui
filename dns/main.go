@@ -141,16 +141,16 @@ func healthCheck(path string) error {
 func main() {
 	if len(os.Args) > 1 {
 		if len(os.Args) != 2 || os.Args[1] != "check" {
-			log.Fatal("usage: /dnsd [check]")
+			log.Fatal("ERROR usage: /dnsd [check]")
 		}
 		if err := healthCheck(controlPath); err != nil {
-			log.Fatal(err)
+			log.Fatal("ERROR ", err)
 		}
 		return
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx); err != nil {
-		log.Fatal(err)
+		log.Fatal("ERROR ", err)
 	}
 }

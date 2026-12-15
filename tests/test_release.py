@@ -1,46 +1,108 @@
 import hashlib
+import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 from scripts import release
 
 
-def services(tag="v0.4.1"):
-    return {key: {"image": f"{release.IMAGE}{prefix}{tag}@sha256:{'a' * 64}"}
-            for key, prefix in release.SERVICES.items()}
+BASE = "mejiufaro/awg-webui"
+UNBOUND = "mvance/unbound:1.22.0@sha256:" + "f" * 64
+DIGESTS = {name: "sha256:" + digit * 64
+           for name, digit in zip(("web", "awg", "dns", "edge", "warp"), "12345")}
+MANIFEST = {"version": "v0.5.0", "images": DIGESTS}
+BEFORE = "1" * 40
+
+
+def stack(pinned):
+    images = {"unbound": UNBOUND}
+    for role, services in (("web", ["init", "events", "web"]), ("awg", ["awg"]), ("dns", ["dns"]),
+                           ("edge", ["panel-addresses", "edge"]), ("warp", ["wgcf", "masque"])):
+        repo = BASE if role == "web" else BASE + "-" + role
+        ref = f"v0.5.0@{DIGESTS[role]}" if pinned else "latest"
+        for service in services:
+            images[service] = f"{repo}:{ref}"
+    return {key: {"image": image} for key, image in images.items()}
+
+
+def compose(pinned):
+    text = "# Keep mejiufaro/awg-webui:latest and ${AWG_PORT:-55424}\nservices:\n"
+    for name, service in stack(pinned).items():
+        text += f"  {name}:\n    image: {service['image']}\n"
+    return text.encode()
 
 
 class ReleaseTest(unittest.TestCase):
-    def test_components_and_shared_images(self):
-        stack = services()
-        stack["unbound"] = {"image": "mvance/unbound:1.22.0"}
-        self.assertEqual(release.compose_tag(stack), "v0.4.1")
-        for key in ("web", "init", "edge", "panel-addresses", "dns", "masque", "wgcf", "awg"):
-            with self.subTest(key=key), self.assertRaises(ValueError):
-                release.compose_tag({**stack, key: services("v0.3.10")[key]})
-
-    def test_unpinned_or_ambiguous(self):
-        stack = services()
-        for bad in ("v0.4.1", "latest", "v0.4.1-rc.1@sha256:" + "a" * 64,
-                    "v0.04.1@sha256:" + "a" * 64, "v0.4.1@sha256:" + "b" * 64):
-            stack["web"]["image"] = release.IMAGE + bad
-            with self.subTest(image=bad), self.assertRaises(ValueError):
-                release.compose_tag(stack)
-
-    @patch("scripts.release.subprocess.check_output", return_value=b"old compose")
-    @patch("scripts.release.read_services", return_value={"web": services("v0.3.9")["web"]})
-    def test_only_increases(self, read, git):
-        before = "1" * 40
-        self.assertEqual(release.candidate(before, "v0.3.10"), "v0.3.10")
-        self.assertEqual(release.candidate(before, "v0.4.1"), "v0.4.1")
-        self.assertEqual(release.candidate(before, "v0.3.9"), "")
-        self.assertEqual(release.candidate(before, "v0.3.8"), "")
-        git.assert_called_with(["git", "show", before + ":docker-compose.yaml"])
+    def test_manifest(self):
+        self.assertEqual(release.manifest(json.dumps(MANIFEST)), ("v0.5.0", DIGESTS))
+        for tag in ("v0.05.0", "v0.5.0-rc.1", "latest", "0.5.0", None):
+            with self.subTest(tag=tag), self.assertRaises(ValueError):
+                release.manifest(json.dumps({**MANIFEST, "version": tag}))
+        for images in ({}, {**DIGESTS, "extra": DIGESTS["web"]}, {**DIGESTS, "web": None},
+                       {**DIGESTS, "dns": "sha256:" + "a" * 63}, {**DIGESTS, "warp": "sha256:" + "g" * 64}):
+            with self.subTest(images=images), self.assertRaises(ValueError):
+                release.manifest(json.dumps({**MANIFEST, "images": images}))
         with self.assertRaises(ValueError):
-            release.candidate("not-a-commit", "v0.4.1")
+            release.manifest('{"version":"v0.1.0",' + json.dumps(MANIFEST)[1:])
+
+    @patch("scripts.release.read_services", return_value=stack(True))
+    def test_pin_only_image_lines(self, read):
+        result = release.pin_compose(compose(False), "v0.5.0", DIGESTS)
+        self.assertEqual(result, compose(True))
+        read.assert_called_with(result)
+        for bad in (b"other:latest", b"mejiufaro/awg-webui:v0.5.0", b"*web-image"):
+            changed = compose(False).replace(b"image: mejiufaro/awg-webui:latest", b"image: " + bad, 1)
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                release.pin_compose(changed, "v0.5.0", DIGESTS)
+
+    @patch("scripts.release.read_services")
+    def test_check_pinned_services(self, read):
+        for key in stack(True):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                read.return_value = {**stack(True), key: {"image": BASE + ":latest"}}
+                release.pin_compose(compose(False), "v0.5.0", DIGESTS)
+        missing = stack(True)
+        del missing["events"]
+        for invalid in (missing, {**stack(True), "other": {"image": BASE + ":latest"}}):
+            read.return_value = invalid
+            with self.assertRaises(ValueError):
+                release.pin_compose(compose(False), "v0.5.0", DIGESTS)
+
+    @patch("scripts.release.subprocess.check_output", side_effect=[b"", b"old compose"])
+    @patch("scripts.release.read_services", return_value={"web": {"image": BASE + ":v0.4.1@" + DIGESTS["web"]}})
+    def test_first_manifest_after_legacy_compose(self, read, git):
+        self.assertEqual(release.candidate(BEFORE, "v0.5.0"), "v0.5.0")
+        self.assertEqual(git.call_args_list, [
+            call(["git", "ls-tree", "--name-only", BEFORE, "--", "deploy/release.json"]),
+            call(["git", "show", BEFORE + ":docker-compose.yaml"]),
+        ])
+        read.assert_called_once_with(b"old compose")
+
+    @patch("scripts.release.subprocess.check_output")
+    def test_only_increases(self, git):
+        for current, expected in (("v0.5.10", "v0.5.10"), ("v0.6.0", "v0.6.0"),
+                                  ("v0.5.9", ""), ("v0.5.8", ""), ("v0.4.10", "")):
+            with self.subTest(tag=current):
+                git.side_effect = [b"deploy/release.json\n", json.dumps({**MANIFEST, "version": "v0.5.9"})]
+                self.assertEqual(release.candidate(BEFORE, current), expected)
+                git.assert_called_with(["git", "show", BEFORE + ":deploy/release.json"])
+
+    @patch("scripts.release.subprocess.check_output")
+    def test_invalid_history_never_falls_back_to_compose(self, git):
+        for before in ("not-a-commit", "0" * 40):
+            with self.assertRaises(ValueError):
+                release.candidate(before, "v0.5.0")
+        git.assert_not_called()
+        git.side_effect = [b"deploy/release.json\n", b"invalid json"]
+        with self.assertRaises(ValueError):
+            release.candidate(BEFORE, "v0.5.0")
+        git.side_effect = subprocess.CalledProcessError(128, "git")
+        with self.assertRaises(subprocess.CalledProcessError):
+            release.candidate(BEFORE, "v0.5.0")
 
     def test_release_files_use_template(self):
         with tempfile.TemporaryDirectory() as work:
@@ -52,19 +114,21 @@ class ReleaseTest(unittest.TestCase):
                 Path(".env").write_text("WEB_PASSWORD=never-include-this")
                 template = Path("config/.env.example")
                 template.write_text("WEB_PASSWORD=\n")
-                Path("docker-compose.yaml").write_text("services: {}")
+                Path("docker-compose.yaml").write_bytes(compose(False))
                 out = Path("dist")
                 with patch.object(release, "sources", lambda p: p.write_bytes(b"fixture")):
-                    release.package(out, "v0.4.1")
+                    release.package(out, "v0.5.0", compose(True))
+                    self.assertEqual((out / "docker-compose.yaml").read_bytes(), compose(True))
+                    self.assertEqual(Path("docker-compose.yaml").read_bytes(), compose(False))
                     self.assertEqual((out / "env.example").read_bytes(), template.read_bytes())
-                    files = {"docker-compose.yaml", "env.example", "sources-v0.4.1.tar.gz"}
+                    files = {"docker-compose.yaml", "env.example", "sources-v0.5.0.tar.gz"}
                     self.assertEqual({f.name for f in out.iterdir()}, files | {"SHA256SUMS"})
                     sums = (out / "SHA256SUMS").read_text().splitlines()
                     self.assertEqual(set(sums), {hashlib.sha256((out / n).read_bytes()).hexdigest()
                                                  + "  " + n for n in files})
                     template.write_text("WEB_PASSWORD=\nexport WEB_PASSWORD = unexpected\n")
                     with self.assertRaises(ValueError):
-                        release.package(Path("dirty"), "v0.4.1")
+                        release.package(Path("dirty"), "v0.5.0", compose(True))
             finally:
                 os.chdir(original)
 

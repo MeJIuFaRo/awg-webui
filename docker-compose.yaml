@@ -2,9 +2,15 @@ name: awg-webui
 x-runtime: &runtime
   restart: unless-stopped
   security_opt: [no-new-privileges:true]
-  logging:
-    driver: local
-    options: {max-size: "10m", max-file: "3"}
+
+# Docker sends each service's output to a loopback-only collector. Disable
+# the unfiltered local cache so only the selected levels reach persistent storage.
+x-log-options: &log-options
+  syslog-address: "udp://127.0.0.1:${EVENTS_PORT:-15514}"
+  syslog-format: rfc5424micro
+  cache-disabled: "true"
+  mode: non-blocking
+  max-buffer-size: 1m
 
 x-awg-config: &awg-config
   AWG_PORT: "${AWG_PORT:-55424}"
@@ -42,8 +48,38 @@ x-awg-config: &awg-config
   AWG_DISABLE_COOKIES: "${AWG_DISABLE_COOKIES:-on}"
 
 services:
+  events:
+    <<: *runtime
+    image: mejiufaro/awg-webui:latest
+    logging:
+      driver: syslog
+      options: {<<: *log-options, tag: awg-ui-events}
+    command: ["events"]
+    cap_drop: [ALL]
+    read_only: true
+    networks: [journal]
+    ports:
+      - "127.0.0.1:${EVENTS_PORT:-15514}:5514/udp"
+    environment:
+      TZ: "${TZ:-Europe/Moscow}"
+      GOMEMLIMIT: 48MiB
+    volumes:
+      - events:/events
+      - eventrun:/run/events
+    healthcheck:
+      test: ["CMD", "/app", "check-events"]
+      interval: 10s
+      start_interval: 1s
+      start_period: 12s
+      timeout: 4s
+
   init:
-    image: mejiufaro/awg-webui:v0.4.1@sha256:0237ea474cc8f58721a3e5f9cfda5b838d9eacdee6b65d60cbe5748699e3c621
+    image: mejiufaro/awg-webui:latest
+    logging:
+      driver: syslog
+      options: {<<: *log-options, tag: awg-ui-init}
+    depends_on:
+      events: {condition: service_healthy, required: false}
     user: "0:0"
     command: ["init"]
     environment:
@@ -66,6 +102,11 @@ services:
   unbound:
     <<: *runtime
     image: mvance/unbound:1.22.0@sha256:76906da36d1806f3387338f15dcf8b357c51ce6897fb6450d6ce010460927e90
+    logging:
+      driver: syslog
+      options: {<<: *log-options, tag: awg-ui-unbound}
+    depends_on:
+      events: {condition: service_healthy, required: false}
     container_name: amnezia-dns
     networks:
       vpn:
@@ -75,9 +116,13 @@ services:
     <<: *runtime
     labels:
       org.awg-webui.endpoint: "${SERVER_HOST:-auto}"
-    image: mejiufaro/awg-webui:awg-v0.4.1@sha256:ac1b2160d318999b15ddcd7a2d7354c1fbbfd63915adaf13205e93620d31c2ed
+    image: mejiufaro/awg-webui-awg:latest
+    logging:
+      driver: syslog
+      options: {<<: *log-options, tag: awg-ui-awg}
     container_name: amnezia-awg2
     depends_on:
+      events: {condition: service_healthy, required: false}
       init: {condition: service_completed_successfully}
       unbound: {condition: service_started}
       wgcf: {condition: service_started}
@@ -111,9 +156,13 @@ services:
 
   dns:
     <<: *runtime
-    image: mejiufaro/awg-webui:dns-v0.4.1@sha256:bcea37640c9315b1656485362089844ea5bde8f501ecac787e5ef378e176bbe6
+    image: mejiufaro/awg-webui-dns:latest
+    logging:
+      driver: syslog
+      options: {<<: *log-options, tag: awg-ui-dns}
     network_mode: service:awg
     depends_on:
+      events: {condition: service_healthy, required: false}
       awg: {condition: service_started, restart: true}
     cap_drop: [ALL]
     read_only: true
@@ -136,8 +185,12 @@ services:
 
   web:
     <<: *runtime
-    image: mejiufaro/awg-webui:v0.4.1@sha256:0237ea474cc8f58721a3e5f9cfda5b838d9eacdee6b65d60cbe5748699e3c621
+    image: mejiufaro/awg-webui:latest
+    logging:
+      driver: syslog
+      options: {<<: *log-options, tag: awg-ui-web}
     depends_on:
+      events: {condition: service_healthy, required: false}
       init: {condition: service_completed_successfully}
       dns: {condition: service_started}
     networks: [admin]
@@ -151,6 +204,7 @@ services:
       - traffic:/traffic
       - agentrun:/run/agent:ro
       - dnsrun:/run/dns:ro
+      - eventrun:/run/events:ro
     healthcheck:
       test: ["CMD", "/app", "check-web"]
       interval: 10s
@@ -158,7 +212,12 @@ services:
 
   wgcf:
     <<: *runtime
-    image: mejiufaro/awg-webui:warp-v0.4.1@sha256:9b4bd92291a0634a8c1f5ed7e846311c3a286227262deee22f30183ab481a145
+    image: mejiufaro/awg-webui-warp:latest
+    logging:
+      driver: syslog
+      options: {<<: *log-options, tag: awg-ui-wgcf}
+    depends_on:
+      events: {condition: service_healthy, required: false}
     networks: [vpn]
     cap_add: [NET_ADMIN, NET_RAW]
     environment: {WARP_MODE: wgcf}
@@ -172,7 +231,12 @@ services:
 
   masque:
     <<: *runtime
-    image: mejiufaro/awg-webui:warp-v0.4.1@sha256:9b4bd92291a0634a8c1f5ed7e846311c3a286227262deee22f30183ab481a145
+    image: mejiufaro/awg-webui-warp:latest
+    logging:
+      driver: syslog
+      options: {<<: *log-options, tag: awg-ui-masque}
+    depends_on:
+      events: {condition: service_healthy, required: false}
     networks: [vpn]
     cap_add: [NET_ADMIN, NET_RAW]
     devices: ["/dev/net/tun:/dev/net/tun"]
@@ -191,7 +255,12 @@ services:
 
   # Read host interface addresses once. No Docker socket, keys or host mounts.
   panel-addresses:
-    image: &edge-image mejiufaro/awg-webui:edge-v0.4.1@sha256:c79b463911da47c09f93968eb3b1fe8704bc0e10827ac2d5cba2ddfdec65264d
+    image: mejiufaro/awg-webui-edge:latest
+    logging:
+      driver: syslog
+      options: {<<: *log-options, tag: awg-ui-panel-addresses}
+    depends_on:
+      events: {condition: service_healthy, required: false}
     command: ["discover"]
     network_mode: host
     cap_drop: [ALL]
@@ -208,8 +277,12 @@ services:
       org.awg-webui.endpoint: "${SERVER_HOST:-auto}"
       org.awg-webui.staging: "${ACME_STAGING:-false}"
       org.awg-webui.lan: "${WEB_LAN_IPS:-auto}"
-    image: *edge-image
+    image: mejiufaro/awg-webui-edge:latest
+    logging:
+      driver: syslog
+      options: {<<: *log-options, tag: awg-ui-edge}
     depends_on:
+      events: {condition: service_healthy, required: false}
       init: {condition: service_completed_successfully}
       panel-addresses: {condition: service_completed_successfully, restart: true}
       web: {condition: service_started}
@@ -225,6 +298,7 @@ services:
 
 networks:
   admin: {}
+  journal: {}
   vpn:
     name: amnezia-dns-net
     driver: bridge
@@ -236,6 +310,8 @@ networks:
           gateway: 172.29.172.1
 
 volumes:
+  events:
+  eventrun:
   traffic:
   state:
   identity:

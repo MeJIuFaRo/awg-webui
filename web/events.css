@@ -1,0 +1,112 @@
+.events, #modal-form:has(.log-levels,.time-current) {
+  --event-muted:color-mix(in srgb,var(--muted),var(--ink) 32%);
+  font:500 12px/1.5 var(--font-body);
+  overflow-wrap:anywhere;
+}
+.events {container:journal / inline-size; --gutter:clamp(14px,2.4%,22px)}
+.event-tools,.event-tools>span {display:flex; align-items:center}
+.event-tools {
+  gap:10px 18px; flex-wrap:wrap; padding:15px var(--gutter);
+  color:var(--event-muted); font-size:11px; font-variant-numeric:tabular-nums;
+}
+.event-tools>span {gap:6px; min-width:0}
+.event-tools>span:empty {display:none}
+.event-tools>span svg {color:var(--purple)}
+#event-auto {width:min(148px,100%); margin-left:auto}
+.events sakuga-button, #server-preferences sakuga-button, #ntp-sync {
+  min-width:0; max-width:100%; overflow:clip; overflow-clip-margin:10px;
+}
+.events sakuga-button::part(button), #server-preferences sakuga-button::part(button), #ntp-sync::part(button) {
+  display:flex; align-items:center; justify-content:center; gap:8px;
+  min-height:40px; width:100%; padding:8px 13px; white-space:normal;
+  overflow-wrap:anywhere; font:800 12px/1.35 var(--font-heading);
+}
+.events sakuga-button::part(button):enabled:hover, #server-preferences sakuga-button::part(button):enabled:hover,
+#ntp-sync::part(button):enabled:hover {color:var(--purple); border-color:currentColor}
+.event-tools svg, #server-preferences svg, #event-more svg, #ntp-sync svg {
+  width:16px; height:16px; flex:none; margin-right:0;
+}
+#event-refresh {width:132px}
+#event-error:not(:empty) {padding:0 var(--gutter) 12px}
+#event-feed {
+  overflow:auto; overflow-anchor:none; max-height:clamp(280px,calc(var(--ui-height,100dvh) - 360px),1000px);
+  border-top:1px solid var(--line); border-radius:0 0 14px 14px;
+  scrollbar-color:var(--sk-soft) transparent; scrollbar-width:thin;
+}
+#event-feed:focus-visible {outline:2px solid var(--purple); outline-offset:-2px}
+#event-empty {padding:46px var(--gutter); color:var(--event-muted)}
+#event-list {margin:0; padding:0; list-style:none}
+#event-list li {
+  display:grid; align-items:baseline; gap:6px 15px;
+  grid-template-columns:144px minmax(96px,12%) 72px minmax(0,1fr);
+  padding:12px var(--gutter); border-bottom:1px solid var(--line);
+}
+#event-list li:last-child {border-bottom:none}
+#event-list li:hover, #event-list li:focus-visible {background:var(--surface-alt)}
+#event-list time {font-variant-numeric:tabular-nums; color:var(--event-muted); font-size:11.5px}
+#event-list strong {font-weight:680; unicode-bidi:isolate}
+.event-message {white-space:pre-wrap; unicode-bidi:plaintext}
+.event-level {
+  --tone:var(--muted); justify-self:start; border-radius:6px; padding:3px 8px;
+  background:color-mix(in srgb,var(--tone) 12%,var(--surface));
+  color:color-mix(in srgb,var(--tone),var(--ink) 36%); font-size:11px; font-weight:700;
+}
+.event-level[data-level=ERROR] {--tone:var(--red)}
+.event-level[data-level=WARNING] {--tone:var(--orange)}
+.event-level[data-level=INFO] {--tone:var(--purple)}
+.event-history {text-align:center; padding:12px var(--gutter); border-bottom:1px solid var(--line)}
+
+#server-preferences {display:flex; flex-wrap:wrap; gap:10px; margin:16px 0}
+#server-preferences sakuga-button {flex:1 1 173px}
+#server-preferences sakuga-button::part(button) {justify-content:start; min-height:44px}
+#server-preferences sakuga-button[aria-busy]::part(button) {cursor:wait; color:var(--purple)}
+#server-preferences svg:first-child {color:var(--purple)}
+#server-preferences svg:last-child {margin-left:auto; color:var(--muted)}
+#modal-form:has(.log-levels,.time-current) {grid-template-columns:minmax(0,1fr)}
+#modal-form:has(.log-levels,.time-current) :is(.notice, .field small) {font-size:11px; color:var(--event-muted)}
+#modal-form:has(.log-levels,.time-current) .field {min-width:0; grid-template-columns:minmax(0,1fr)}
+#modal-form:has(.log-levels,.time-current) .form-actions {margin-top:5px}
+#modal-form:has(.log-levels,.time-current) .form-error:empty {display:none}
+.log-levels {
+  display:grid; grid-template-columns:repeat(4,minmax(0,1fr));
+  gap:8px; border:0; padding:0; margin:0; min-width:0;
+}
+.log-levels legend {padding:0; margin-bottom:7px}
+.time-current {
+  display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 12px;
+  font-size:11px; color:var(--event-muted);
+}
+.time-current strong {font-variant-numeric:tabular-nums; color:var(--ink)}
+.ntp-settings {border-top:1px solid var(--line); padding-top:14px}
+.time-status {
+  display:grid; justify-items:start; gap:8px; padding:13px;
+  background:var(--surface-alt); border:1px solid var(--line); border-radius:10px;
+  color:var(--event-muted); font-size:11px;
+}
+@container journal (max-width:740px) {
+  .event-tools {gap:8px 14px}
+  #event-list li {display:flex; flex-wrap:wrap; align-items:center; column-gap:10px}
+  #event-list .event-message {width:100%}
+  #event-feed {max-height:clamp(300px,calc(var(--ui-height,100dvh) * .52),850px)}
+}
+@container journal (max-width:575px) {
+  #event-auto {margin-left:0}
+  .event-tools {display:grid; grid-template-columns:minmax(0,1fr) 132px}
+  #event-count {justify-content:flex-end}
+  #event-auto {grid-column:1}
+}
+@container journal (max-width:335px) {
+  .event-tools {grid-template-columns:minmax(0,1fr)}
+  #event-count {justify-content:start}
+  #event-list time {width:100%}
+  #event-refresh {width:100%}
+}
+@container awg-ui (max-width:500px) {
+  .log-levels {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container awg-ui (max-width:300px) {
+  .log-levels {grid-template-columns:minmax(0,1fr)}
+  .time-status {padding:8px}
+  #ntp-sync::part(button), #server-preferences sakuga-button::part(button) {padding-inline:6px; gap:4px}
+  #ntp-sync svg, #server-preferences svg:last-child {display:none}
+}

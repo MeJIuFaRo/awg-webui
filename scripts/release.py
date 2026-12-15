@@ -1,5 +1,6 @@
 """Prepare GitHub Release files from a checked-out AWG WebUI revision."""
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -7,15 +8,19 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
-IMAGE = "mejiufaro/awg-webui:"
+MANIFEST = "deploy/release.json"
+IMAGE = "mejiufaro/awg-webui"
 SERVICES = {
-    "web": "", "init": "", "awg": "awg-", "dns": "dns-",
-    "wgcf": "warp-", "masque": "warp-", "edge": "edge-", "panel-addresses": "edge-",
+    "web": "web", "init": "web", "events": "web", "awg": "awg", "dns": "dns",
+    "wgcf": "warp", "masque": "warp", "edge": "edge", "panel-addresses": "edge",
 }
+IMAGE_COUNTS = Counter(SERVICES.values())
 NUMBER = r"(?:0|[1-9][0-9]*)"
 TAG = rf"v{NUMBER}\.{NUMBER}\.{NUMBER}"
+DIGEST = r"sha256:[0-9a-f]{64}"
 UPSTREAM = {
     "amneziawg-go": ("3.1.20261116", "5390f79949b9972669d006de95778ea9883fc16f7712a8b9ebfe63f96b52cf57"),
     "amneziawg-tools": ("3.1.20260812", "dbd8ce0748d835d18f30bb76720246b7bfc80bd09cd17c379b1c59f683a18493"),
@@ -23,25 +28,30 @@ UPSTREAM = {
 
 
 def version(tag):
-    if not re.fullmatch(TAG, tag):
+    if not isinstance(tag, str) or not re.fullmatch(TAG, tag):
         raise ValueError(f"Expected a stable vX.Y.Z tag, got {tag!r}")
     return tuple(map(int, tag[1:].split(".")))
 
 
-def compose_tag(services):
-    """Require one coherent, digest-pinned set, including shared images."""
-    images = {}
-    for service, prefix in SERVICES.items():
-        image = services[service]["image"]
-        match = re.fullmatch(re.escape(IMAGE + prefix) + rf"({TAG})@sha256:[0-9a-f]{{64}}", image)
-        if not match:
-            raise ValueError(f"Unexpected image for {service}")
-        if images.setdefault(prefix, image) != image:
-            raise ValueError(f"Inconsistent image for {service}")
-    tags = {image.split("@")[0].removeprefix(IMAGE + prefix) for prefix, image in images.items()}
-    if len(tags) != 1:
-        raise ValueError("Mixed AWG WebUI versions in Compose")
-    return tags.pop()
+def unique_keys(pairs):
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError(f"Duplicate key in {MANIFEST}")
+    return result
+
+
+def manifest(raw):
+    data = json.loads(raw, object_pairs_hook=unique_keys)
+    if not isinstance(data, dict) or set(data) != {"version", "images"}:
+        raise ValueError(f"Expected version and images in {MANIFEST}")
+    version(data["version"])
+    images = data["images"]
+    if not isinstance(images, dict) or images.keys() != IMAGE_COUNTS.keys():
+        raise ValueError(f"Unexpected image set in {MANIFEST}")
+    for role, digest in images.items():
+        if not isinstance(digest, str) or not re.fullmatch(DIGEST, digest):
+            raise ValueError(f"Invalid digest for {role} in {MANIFEST}")
+    return data["version"], images
 
 
 def read_services(compose):
@@ -52,12 +62,40 @@ def read_services(compose):
     return json.loads(raw)["services"]
 
 
+def pin_compose(compose, tag, digests):
+    """Keep the original YAML and its runtime substitutions intact."""
+    text = compose.decode("utf-8")
+    images = {}
+    for role, digest in digests.items():
+        repo = IMAGE if role == "web" else f"{IMAGE}-{role}"
+        images[role] = f"{repo}:{tag}@{digest}"
+        text, count = re.subn(rf"(?m)^(    image: +){re.escape(repo)}:latest(?=[ \t]*(?:#.*)?\r?$)",
+                              rf"\g<1>{images[role]}", text)
+        if count != IMAGE_COUNTS[role]:
+            raise ValueError(f"Unexpected number of {repo}:latest image lines")
+
+    pinned = text.encode("utf-8")
+    services = read_services(pinned)
+    if set(services) != set(SERVICES) | {"unbound"}:
+        raise ValueError("Unexpected service set in Compose")
+    for service, role in SERVICES.items():
+        if services[service].get("image") != images[role]:
+            raise ValueError(f"Unexpected image for {service}")
+    if not re.fullmatch(rf"mvance/unbound:[^@]+@{DIGEST}", services["unbound"].get("image", "")):
+        raise ValueError("Expected a digest-pinned Unbound image")
+    return pinned
+
+
 def candidate(before, current):
     if not re.fullmatch(r"[a-f0-9]{40}", before) or before == "0" * 40:
         raise ValueError("Missing previous main commit")
-    # Older layouts can lack services that are mandatory for the new version.
-    previous = subprocess.check_output(["git", "show", f"{before}:docker-compose.yaml"])
-    old = read_services(previous)["web"]["image"].split("@")[0].removeprefix(IMAGE)
+    if subprocess.check_output(["git", "ls-tree", "--name-only", before, "--", MANIFEST]):
+        previous = subprocess.check_output(["git", "show", f"{before}:{MANIFEST}"])
+        old = json.loads(previous, object_pairs_hook=unique_keys)["version"]
+    else:
+        # Only the migration from the old, versioned Compose layout needs this.
+        previous = subprocess.check_output(["git", "show", f"{before}:docker-compose.yaml"])
+        old = read_services(previous)["web"]["image"].split("@")[0].removeprefix(IMAGE + ":")
     return current if version(current) > version(old) else ""
 
 
@@ -87,7 +125,7 @@ def sources(dest):
                         *sorted(p.name for p in root.iterdir())], check=True)
 
 
-def package(out, tag):
+def package(out, tag, pinned):
     out.mkdir()
     template = Path("config/.env.example")
     password_lines = [line for line in template.read_bytes().splitlines()
@@ -96,7 +134,7 @@ def package(out, tag):
         raise ValueError("The password in the release template must be empty")
     compose, env = out / "docker-compose.yaml", out / "env.example"
     archive = out / f"sources-{tag}.tar.gz"
-    shutil.copyfile("docker-compose.yaml", compose)
+    compose.write_bytes(pinned)
     shutil.copyfile(template, env)
     sources(archive)
     sums = "".join(f"{checksum(path)}  {path.name}\n" for path in (compose, env, archive))
@@ -123,15 +161,22 @@ def notes(tag, repo):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--before", help="Compare against the previous main SHA")
-    parser.add_argument("--output", type=Path, help="Build files in a new directory")
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--output", type=Path, help="Build files in a new directory")
+    output.add_argument("--compose", action="store_true", help="Print only the pinned Compose YAML")
     args = parser.parse_args()
-    tag = compose_tag(read_services(Path("docker-compose.yaml").read_bytes()))
+    tag, digests = manifest(Path(MANIFEST).read_bytes())
     if args.before is not None:
         tag = candidate(args.before, tag)
-    if args.output and tag:
-        package(args.output, tag)
-        (args.output / "NOTES.md").write_text(notes(tag, os.environ["GITHUB_REPOSITORY"]), encoding="utf-8")
-    print(f"tag={tag}")
+    if (args.output or args.compose) and tag:
+        pinned = pin_compose(Path("docker-compose.yaml").read_bytes(), tag, digests)
+        if args.compose:
+            sys.stdout.buffer.write(pinned)
+        else:
+            package(args.output, tag, pinned)
+            (args.output / "NOTES.md").write_text(notes(tag, os.environ["GITHUB_REPOSITORY"]), encoding="utf-8")
+    if not args.compose:
+        print(f"tag={tag}")
 
 
 if __name__ == "__main__":

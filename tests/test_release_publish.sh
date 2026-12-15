@@ -11,7 +11,8 @@ export GITHUB_SHA TAG RUNNER_TEMP
 trap 'rm -rf -- "$RUNNER_TEMP"' EXIT
 out=$RUNNER_TEMP/release
 mkdir "$out"
-cp docker-compose.yaml "$out/"
+python3 -B scripts/release.py --compose > "$out/docker-compose.yaml"
+if cmp -s docker-compose.yaml "$out/docker-compose.yaml"; then exit 1; fi
 cp config/.env.example "$out/env.example"
 printf 'sample' >"$out/sources-$TAG.tar.gz"
 printf 'release notes' >"$out/NOTES.md"
@@ -29,9 +30,11 @@ esac
 STUB
 chmod +x "$RUNNER_TEMP/gh"
 export PATH="$RUNNER_TEMP:$PATH"
+[[ "$(command -v gh)" == "$RUNNER_TEMP/gh" ]]
 publish=scripts/publish-release.sh
 call=$RUNNER_TEMP/call
 bash "$publish"
+grep -Fxq -- "$TAG" "$call"
 grep -Fxq -- "--latest=true" "$call"
 grep -Fxq "$GITHUB_SHA" "$call"
 for file in docker-compose.yaml env.example "sources-$TAG.tar.gz" SHA256SUMS; do
@@ -45,5 +48,9 @@ if TEST_REF=wrong bash "$publish"; then exit 1; fi
 if TEST_RELEASE=draft bash "$publish"; then exit 1; fi
 if GITHUB_EVENT_NAME=pull_request bash "$publish"; then exit 1; fi
 if GITHUB_REF=refs/heads/feature bash "$publish"; then exit 1; fi
+# A floating Compose must be rejected even when its checksum was recomputed.
+cp docker-compose.yaml "$out/"
+(cd "$out" && sha256sum docker-compose.yaml env.example "sources-$TAG.tar.gz" > SHA256SUMS)
+if bash "$publish"; then exit 1; fi
 test ! -e "$call"
 echo "Release command and publication guards verified"

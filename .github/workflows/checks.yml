@@ -28,7 +28,7 @@ jobs:
           done
           python3 -B -m unittest discover -s warp -p 'test_*.py'
           for f in web/*.js web/vendor/*.js; do node --check "$f"; done
-          node --test tests/speed.test.mjs
+          node --test tests/*.test.mjs
           docker compose --env-file config/.env.example config --quiet
           docker compose -f docker-compose.yaml -f deploy/docker-compose.build.yaml --env-file config/.env.example config --quiet
           python3 -B -m unittest discover -s tests -p 'test_release.py'
@@ -37,12 +37,13 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           python3 -B scripts/release.py --output "$RUNNER_TEMP/preview"
+          python3 -B scripts/release.py --compose | cmp - "$RUNNER_TEMP/preview/docker-compose.yaml"
           cd "$RUNNER_TEMP/preview"
           sha256sum --check SHA256SUMS
           tar -tzf sources-*.tar.gz > "$RUNNER_TEMP/sources.txt"
           grep -Fx vendor/modules.txt "$RUNNER_TEMP/sources.txt"
           grep -Fx dns/vendor/modules.txt "$RUNNER_TEMP/sources.txt"
-      - name: Detect a new Compose version
+      - name: Detect a new release version
         id: version
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
