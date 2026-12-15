@@ -45,7 +45,8 @@ RUN mkdir -p /traffic /events /run/events \
 COPY licenses/ /usr/share/doc/awg-webui/licenses/
 COPY LICENSE docs/THIRD_PARTY_NOTICES.md /usr/share/doc/awg-webui/
 COPY --from=app-build /app /app
-COPY web /web
+COPY --chown=10001:10001 web /web
 USER 10001:10001
+RUN test -s /web/index.html && test -s /web/app.js && find /web -type f -exec cat {} + >/dev/null
 ENTRYPOINT ["/app"]
 CMD ["web"]
