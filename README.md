@@ -128,5 +128,6 @@ docker compose ps -a
 | Разделить доступ к панели | [Администраторы и модераторы](docs/guide.md#учётные-записи-панели) |
 | Настроить сервер или перенести его | [Параметры .env](docs/guide.md#параметры-env) · [Резервные копии](docs/operations.md#резервное-копирование) |
 | Собрать и проверить проект | [Сборка и тесты](docs/operations.md#сборка-и-тесты) · [Диагностика](docs/operations.md#проверка-и-диагностика) |
+| Выпустить новую версию | [Автоматические релизы](docs/operations.md#автоматические-релизы) |
 
 [GPL-3.0](LICENSE) · [Сторонние компоненты](docs/THIRD_PARTY_NOTICES.md) · [Релизы на GitHub](https://github.com/MeJIuFaRo/awg-webui/releases)
