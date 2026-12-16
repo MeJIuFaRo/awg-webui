@@ -551,13 +551,18 @@ func (a *agent) serveDevice() error {
 		return e
 	}
 	a.started = time.Now()
+	metrics, err := serveMetrics(a)
+	if err != nil {
+		return err
+	}
+	defer metrics.Close()
 	mux := http.NewServeMux()
 	a.registerConfigBackup(mux)
 	for _, path := range agentRoutes {
 		mux.HandleFunc(path, a.handle)
 	}
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
-		if _, e := command("awg", "show", "awg0", "listen-port"); e != nil {
+		if _, e := command("awg", "show", "awg0", "listen-port"); e != nil || !dnsReady(r.Context()) {
 			w.WriteHeader(503)
 		}
 	})

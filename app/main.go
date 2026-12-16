@@ -6,12 +6,17 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
+	"os/signal"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/MeJIuFaRo/awg-webui/paneladdr"
 	"github.com/MeJIuFaRo/awg-webui/portbind"
 	"golang.org/x/crypto/argon2"
+	"golang.org/x/sys/unix"
 )
 
 type credential struct {
@@ -22,9 +27,29 @@ type credential struct {
 func passwordHash(password string, salt []byte) []byte {
 	return argon2.IDKey([]byte(password), salt, 3, 48*1024, 1, 32)
 }
-func initAuth() error {
-	return initializeAccounts("/auth", "/secret", env("WEB_USERNAME", "admin"), os.Getenv("WEB_PASSWORD"))
+func initializeWeb() error {
+	// The panel never mounts the server's VPN identity.
+	return initializeAccounts("/auth", "/auth-key", env("WEB_USERNAME", "admin"), os.Getenv("WEB_PASSWORD"))
 }
+
+// Only events uses host networking. Keep service discovery and UDP socket
+// allocation here so the network agent needs no host privileges.
+func startHostServices() error {
+	if err := paneladdr.Discover(); err != nil {
+		return err
+	}
+	port, err := configuredPort()
+	if err != nil {
+		return err
+	}
+	go func() {
+		if err := portbind.Serve(portbind.Path, port); err != nil {
+			log.Fatal("ERROR UDP socket listener: ", err)
+		}
+	}()
+	return nil
+}
+
 func caddy(host, email string, staging bool) (string, error) {
 	dir := "https://acme-v02.api.letsencrypt.org/directory"
 	if staging {
@@ -69,19 +94,7 @@ https://%s {
 }
 `, global, host, dir, profile, contact), nil
 }
-func initialize() error {
-	// Bootstrap is root-only. Never chown a symlink target in this shared volume.
-	if err := os.Lchown("/auth/bootstrap", 0, 0); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return err
-	}
-	for _, path := range []string{"/auth", "/dnsdata", "/run/dns", "/run/agent"} {
-		if e := os.Chown(path, 10001, 10001); e != nil {
-			return e
-		}
-		if e := os.Chmod(path, 0750); e != nil {
-			return e
-		}
-	}
+func initializeAgent() error {
 	host := strings.ToLower(env("SERVER_HOST", ""))
 	if host == "" {
 		b, _ := os.ReadFile("/proxy/auto-ip")
@@ -113,35 +126,61 @@ func initialize() error {
 	if e != nil {
 		return e
 	}
-	if e = initAuth(); e != nil {
-		return e
-	}
 	if e = atomicWrite("/proxy/host", []byte(host), 0644); e != nil {
 		return e
 	}
 	return atomicWrite("/proxy/Caddyfile", []byte(cfg), 0644)
 }
 
+// Docker clears effective capabilities for non-root users. Start the collector
+// as UID 10001 with only NET_BIND_SERVICE for an explicitly selected low port
+// (including a low port previously saved in the VPN database).
+func launchCollector(command string) error {
+	cmd := exec.Command("/app", command)
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Credential: &syscall.Credential{Uid: 10001, Gid: 10001},
+	}
+	if command == "events" {
+		cmd.SysProcAttr.AmbientCaps = []uintptr{unix.CAP_NET_BIND_SERVICE}
+	}
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		return err
+	case sig := <-signals:
+		// The launcher has no CAP_KILL. Exiting PID 1 also stops the worker
+		// when the kernel disallows forwarding across the UID boundary.
+		if err := cmd.Process.Signal(sig); err != nil {
+			return nil
+		}
+		return <-done
+	}
+}
+
 func run() error {
+	if os.Geteuid() == 0 && len(os.Args) == 2 && (os.Args[1] == "events" || os.Args[1] == "check-events") {
+		return launchCollector(os.Args[1])
+	}
 	switch strings.Join(os.Args[1:], " ") {
 	case "agent":
-		return agentMain()
-	case "udp-port":
-		port, err := configuredPort()
-		if err != nil {
+		if err := initializeAgent(); err != nil {
 			return err
 		}
-		return portbind.Serve(portbind.Path, port)
-	case "check-udp-port":
-		return portbind.Check(portbind.Path)
+		return runVPN()
 	case "web":
 		return webMain()
 	case "events":
 		return eventsMain()
-	case "init":
-		return initialize()
 	case "password":
-		password, e := bootstrapPassword("/auth", "/secret")
+		password, e := bootstrapPassword("/auth", "/auth-key")
 		if e != nil {
 			return e
 		}
@@ -153,6 +192,9 @@ func run() error {
 			path = sockDNS
 		}
 		if os.Args[1] == "check-events" {
+			if err := portbind.Check(portbind.Path); err != nil {
+				return err
+			}
 			path = eventSocket
 		}
 		client := unixClient(path)
@@ -172,7 +214,7 @@ func run() error {
 		}
 		return nil
 	default:
-		return errors.New("usage: /app init|agent|web|events|password|udp-port|check-{agent,dns,web,events,udp-port}")
+		return errors.New("usage: /app agent|web|events|password|check-{agent,dns,web,events}")
 	}
 }
 func main() {

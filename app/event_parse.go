@@ -82,8 +82,8 @@ func parseEvent(packet []byte, now time.Time) (eventRecord, bool) {
 	if level == "" {
 		level = eventFallbackLevel(severity, message)
 	}
-	if service == "init" && severity == 6 {
-		// The normal init writes nothing to stdout. The password command prints its secret there.
+	if service == "web" && severity == 6 {
+		// Web logs go to stderr. The bootstrap password command writes its secret to stdout.
 		message = eventRedacted
 	} else {
 		message = safeEventMessage(message)

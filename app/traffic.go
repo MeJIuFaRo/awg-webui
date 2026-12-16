@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"log"
 	"net/http"
 	"net/url"
 	"os"
 	"strconv"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -41,7 +43,7 @@ type trafficSnapshot struct {
 func readTraffic(ctx context.Context, client *http.Client) trafficSnapshot {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://local/api/v1/status", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://local"+metricsPath, nil)
 	if err != nil {
 		return trafficSnapshot{}
 	}
@@ -118,7 +120,7 @@ type trafficHistory struct {
 	clients clientTraffic
 }
 
-// Lazy initialization lets web start and retry even if the volume is temporarily unavailable.
+// Lazy initialization lets the journal start and retry even if the volume is temporarily unavailable.
 func (h *trafficHistory) open() (*sql.DB, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -232,7 +234,27 @@ func (h *trafficHistory) recordBatch(ctx context.Context, now int64, p *trafficP
 	return tx.Commit()
 }
 
-func (h *trafficHistory) collect(ctx context.Context, client *http.Client, configMu *sync.RWMutex) {
+func (h *trafficHistory) collectSample(ctx context.Context, client *http.Client, restoreDir string, previous trafficSample) (trafficSample, error) {
+	guard, err := tryRestoreLock(restoreDir, syscall.LOCK_SH)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return trafficSample{}, nil
+	}
+	if err != nil {
+		return trafficSample{}, err
+	}
+	defer guard.Close()
+	if restoreInProgress(restoreDir) {
+		return trafficSample{}, nil
+	}
+	next := readTraffic(ctx, client)
+	// Prune the rolling window even when the agent is down. An invalid
+	// sample clears the baseline so recovery cannot bridge the gap.
+	now := time.Now().UnixMilli()
+	rates := h.clients.record(now, previous, next)
+	return next.trafficSample, h.recordBatch(ctx, now, previous.delta(next.trafficSample), rates)
+}
+
+func (h *trafficHistory) collect(ctx context.Context, client *http.Client, restoreDir string) {
 	ticker := time.NewTicker(trafficInterval)
 	defer ticker.Stop()
 	defer h.close()
@@ -240,18 +262,8 @@ func (h *trafficHistory) collect(ctx context.Context, client *http.Client, confi
 	var previous trafficSample
 	var failed bool
 	for {
-		// A temporary client roster during restore must never prune history.
-		var next trafficSnapshot
-		if configMu.TryRLock() {
-			next = readTraffic(ctx, client)
-			configMu.RUnlock()
-		}
-		// Prune the rolling window even when the agent is down. An invalid
-		// sample also clears the baseline so recovery cannot bridge the gap.
-		now := time.Now().UnixMilli()
-		rates := h.clients.record(now, previous, next)
-		err := h.recordBatch(ctx, now, previous.delta(next.trafficSample), rates)
-		previous = next.trafficSample
+		next, err := h.collectSample(ctx, client, restoreDir, previous)
+		previous = next
 		if err != nil {
 			h.close()
 			if !failed {

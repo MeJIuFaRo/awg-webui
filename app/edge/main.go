@@ -20,6 +20,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/MeJIuFaRo/awg-webui/paneladdr"
 )
 
 const (
@@ -35,7 +37,7 @@ type site struct {
 	staging                                  bool
 }
 
-// Accept only the single-site template produced by init. In particular,
+// Accept only the single-site template produced by the agent. In particular,
 // never select a staging certificate when using the production directory.
 func newSite(data, host, config string) (site, error) {
 	var s site
@@ -259,9 +261,6 @@ func supervise(s site) error {
 }
 
 func run() error {
-	if len(os.Args) == 2 && os.Args[1] == "discover" {
-		return discoverLAN()
-	}
 	host, err := os.ReadFile("/proxy/host")
 	if err != nil {
 		return err
@@ -274,7 +273,24 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("edge configuration: %w", err)
 	}
-	ips, err := readLAN()
+	if len(os.Args) == 2 && os.Args[1] == "check" {
+		now := time.Now()
+		cert, trusted := s.probe(now)
+		if trusted {
+			return nil
+		}
+		if info, err := os.Lstat(s.pem); cert != nil && err == nil && info.Mode() == 0600 {
+			data, err := os.ReadFile(s.pem)
+			if err == nil {
+				expected := reusableFallback(data, s.host, now)
+				if expected != nil && cert.Equal(expected) {
+					return nil
+				}
+			}
+		}
+		return errors.New("no usable managed or fallback TLS certificate")
+	}
+	ips, err := paneladdr.Read()
 	if err != nil {
 		return err
 	}

@@ -58,8 +58,8 @@ func newCredential(name, password string) credential {
 	return credential{Username: name, Salt: salt, Hash: passwordHash(password, salt)}
 }
 
-// The original admin.json is a valid one-account store. The primary account
-// has a stable ID and an implicit administrator role even when renamed by init.
+// The primary account has a stable ID and an implicit administrator role
+// even when renamed at startup.
 type accountBook struct {
 	credential
 	Accounts []account `json:",omitempty"`
@@ -116,8 +116,7 @@ func validPassword(s string) bool {
 }
 
 func readAuthFile(dir, name string) ([]byte, error) {
-	// Both init (root) and web (unprivileged) use this volume. Never let a
-	// symlink in the writable directory redirect a privileged file operation.
+	// Only read regular files directly under the account directory.
 	f, err := os.OpenFile(filepath.Join(dir, name), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
@@ -152,7 +151,7 @@ func loadAccounts(dir string) (*accountBook, error) {
 	return &b, nil
 }
 
-// Writers in init and web share the same directory lock. Readers see either
+// Startup, password export and account changes share the same lock. Readers see either
 // the previous complete file or the new one, without waiting on Argon2.
 func lockAccounts(dir string) (*os.File, error) {
 	f, err := os.Open(dir)

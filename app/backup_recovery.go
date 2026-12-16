@@ -5,19 +5,74 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 )
 
 var errRecoveryPending = errors.New("откат не завершён. Изменения заблокированы до перезапуска службы web и завершения отката")
 
+const restoreStateDir = "/restore"
+const restoreMarker = ".restore-in-progress"
+
 // Keep serving reads, but never let a later recovery silently discard writes
 // or let the collector prune history using a partially restored client list.
 func (s *webServer) pauseForRecovery() error {
 	s.recoveryPending = true
-	if s.stopTraffic != nil {
-		s.stopTraffic()
-	}
 	return errRecoveryPending
+}
+
+// Both containers lock the shared directory inode without writing to that
+// directory. The marker keeps polling paused if web exits during a restore.
+func tryRestoreLock(dir string, mode int) (*os.File, error) {
+	d, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(d.Fd()), mode|syscall.LOCK_NB); err != nil {
+		d.Close()
+		return nil, err
+	}
+	return d, nil
+}
+
+func lockRestore(ctx context.Context, dir string) (*os.File, error) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		lock, err := tryRestoreLock(dir, syscall.LOCK_EX)
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return lock, err
+		}
+		select {
+		case <-ctx.Done():
+		case <-tick.C:
+		}
+	}
+	return nil, ctx.Err()
+}
+
+func restoreInProgress(dir string) bool {
+	_, err := os.Lstat(filepath.Join(dir, restoreMarker))
+	return !errors.Is(err, os.ErrNotExist)
+}
+
+func (b backupServices) markRestore() error {
+	if err := atomicWrite(filepath.Join(b.guardDir, restoreMarker), nil, 0600); err != nil {
+		return err
+	}
+	return syncFolder(b.guardDir)
+}
+
+func (b backupServices) clearRestoreMarker() error {
+	if err := os.Remove(filepath.Join(b.guardDir, restoreMarker)); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	return syncFolder(b.guardDir)
 }
 
 // The previous settings must survive a web process crash between updates
@@ -52,6 +107,9 @@ func (b backupServices) beginRestore(a *configArchive, accounts bool) error {
 	if b.pendingRestore() {
 		return errRecoveryPending
 	}
+	if err := b.markRestore(); err != nil {
+		return err
+	}
 	f, err := os.CreateTemp(b.dir, ".rollback-*")
 	if err != nil {
 		return err
@@ -76,9 +134,19 @@ func (b backupServices) finishRestore(accounts bool) error {
 	return syncFolder(b.dir)
 }
 
-// Invoked before serving HTTP or polling the client roster. Do not start
-// collecting traffic against a partially restored set of clients.
+// Recover before serving HTTP. Keep the collector paused until all components
+// and their rollback journal agree again.
 func (b backupServices) recover(s *webServer) error {
+	guard, err := lockRestore(context.Background(), b.guardDir)
+	if err != nil {
+		return err
+	}
+	defer guard.Close()
+	if b.pendingRestore() {
+		if err := b.markRestore(); err != nil {
+			return err
+		}
+	}
 	for _, include := range []bool{false, true} {
 		path := b.journal(include)
 		stat, err := os.Lstat(path)
@@ -123,5 +191,8 @@ func (b backupServices) recover(s *webServer) error {
 		}
 	}
 	// The process may have exited after committing but before cleanup.
-	return discardStagedBootstrap(s.authDir)
+	if err := discardStagedBootstrap(s.authDir); err != nil {
+		return err
+	}
+	return b.clearRestoreMarker()
 }

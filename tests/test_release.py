@@ -13,15 +13,15 @@ from scripts import release
 BASE = "mejiufaro/awg-webui"
 UNBOUND = "mvance/unbound:1.22.0@sha256:" + "f" * 64
 DIGESTS = {name: "sha256:" + digit * 64
-           for name, digit in zip(("web", "awg", "dns", "edge", "warp"), "12345")}
-MANIFEST = {"version": "v0.5.0", "images": DIGESTS}
+           for name, digit in zip(("web", "awg", "edge", "warp"), "1234")}
+MANIFEST = {"version": "v0.6.0", "images": DIGESTS}
 BEFORE = "1" * 40
 
 
 def stack():
     images = {"unbound": UNBOUND}
-    for role, services in (("web", ["init", "events", "udp-port", "web"]), ("awg", ["awg"]), ("dns", ["dns"]),
-                           ("edge", ["panel-addresses", "edge"]), ("warp", ["wgcf", "masque"])):
+    for role, services in (("web", ["web", "events"]), ("awg", ["awg"]),
+                           ("edge", ["edge"]), ("warp", ["warp"])):
         repo = BASE if role == "web" else BASE + "-" + role
         for service in services:
             images[service] = f"{repo}:latest"
@@ -37,12 +37,12 @@ def compose():
 
 class ReleaseTest(unittest.TestCase):
     def test_manifest(self):
-        self.assertEqual(release.manifest(json.dumps(MANIFEST)), ("v0.5.0", DIGESTS))
+        self.assertEqual(release.manifest(json.dumps(MANIFEST)), ("v0.6.0", DIGESTS))
         for tag in ("v0.05.0", "v0.5.0-rc.1", "latest", "0.5.0", None):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 release.manifest(json.dumps({**MANIFEST, "version": tag}))
-        for images in ({}, {**DIGESTS, "extra": DIGESTS["web"]}, {**DIGESTS, "web": None},
-                       {**DIGESTS, "dns": "sha256:" + "a" * 63}, {**DIGESTS, "warp": "sha256:" + "g" * 64}):
+        for images in ({}, {**DIGESTS, "dns": DIGESTS["web"]}, {**DIGESTS, "web": None},
+                       {**DIGESTS, "awg": "sha256:" + "a" * 63}, {**DIGESTS, "warp": "sha256:" + "g" * 64}):
             with self.subTest(images=images), self.assertRaises(ValueError):
                 release.manifest(json.dumps({**MANIFEST, "images": images}))
         with self.assertRaises(ValueError):
@@ -67,15 +67,15 @@ class ReleaseTest(unittest.TestCase):
                 read.return_value[key]["image"] = read.return_value[key]["image"].split(":")[0] + ":v0.5.0"
                 release.release_compose(compose())
         read.return_value = stack()
-        read.return_value["dns"]["image"] = BASE + ":latest"
+        read.return_value["warp"]["image"] = BASE + ":latest"
         with self.assertRaises(ValueError):
             release.release_compose(compose())
-        for missing in ("events", "udp-port"):
+        for missing in ("events", "warp"):
             read.return_value = stack()
             del read.return_value[missing]
             with self.subTest(missing=missing), self.assertRaises(ValueError):
                 release.release_compose(compose())
-        read.return_value = {**stack(), "other": {"image": BASE + ":latest"}}
+        read.return_value = {**stack(), "dns": {"image": BASE + "-dns:latest"}}
         with self.assertRaises(ValueError):
             release.release_compose(compose())
 
@@ -97,6 +97,12 @@ class ReleaseTest(unittest.TestCase):
                 git.side_effect = [b"deploy/release.json\n", json.dumps({**MANIFEST, "version": "v0.5.9"})]
                 self.assertEqual(release.candidate(BEFORE, current), expected)
                 git.assert_called_with(["git", "show", BEFORE + ":deploy/release.json"])
+
+    @patch("scripts.release.subprocess.check_output")
+    def test_candidate_from_five_image_release(self, git):
+        previous = {"version": "v0.5.2", "images": {**DIGESTS, "dns": DIGESTS["web"]}}
+        git.side_effect = [b"deploy/release.json\n", json.dumps(previous)]
+        self.assertEqual(release.candidate(BEFORE, MANIFEST["version"]), "v0.6.0")
 
     @patch("scripts.release.subprocess.check_output")
     def test_invalid_history_never_falls_back_to_compose(self, git):
@@ -145,3 +151,8 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn("`:latest`", notes)
         self.assertNotIn("## v0.3.10", notes)
         self.assertIn("SHA256SUMS", release.notes("v20.9.4", "owner/repo"))
+
+    def test_six_service_release_requires_clean_install(self):
+        notes = release.notes("v0.6.0", "owner/repo")
+        self.assertIn("чистая установка", notes)
+        self.assertNotIn("docker compose pull", notes)

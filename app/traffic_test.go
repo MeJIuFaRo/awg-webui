@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"io"
@@ -75,7 +76,7 @@ func TestTrafficStatus(t *testing.T) {
 	} {
 		client := &http.Client{Transport: trafficTransport(func(r *http.Request) (*http.Response, error) {
 			deadline, ok := r.Context().Deadline()
-			if !ok || time.Until(deadline) >= 6*time.Second || r.Method != "GET" || r.URL.Path != "/api/v1/status" {
+			if !ok || time.Until(deadline) >= 6*time.Second || r.Method != "GET" || r.URL.Path != metricsPath {
 				t.Fatal("unexpected agent request or missing deadline")
 			}
 			return &http.Response{StatusCode: tc.code, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
@@ -135,10 +136,60 @@ func TestTrafficRetention(t *testing.T) {
 	}
 }
 
+func TestTrafficPausesForRestore(t *testing.T) {
+	h := &trafficHistory{path: filepath.Join(t.TempDir(), "history.db")}
+	defer h.close()
+	ctx := t.Context()
+	sample := trafficPoint{Time: time.Now().Add(-time.Minute).UnixMilli(), RX: 1}
+	id := sha256.Sum256([]byte("alice"))
+	if err := h.recordBatch(ctx, sample.Time, nil, clientRates{id: sample}); err != nil {
+		t.Fatal(err)
+	}
+	restore := backupServices{guardDir: t.TempDir()}
+	requests := 0
+	client := &http.Client{Transport: trafficTransport(func(*http.Request) (*http.Response, error) {
+		requests++
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"healthy":true,"uptime":60,"clients":[]}`))}, nil
+	})}
+	poll := func(wantRequests, wantRows int) {
+		t.Helper()
+		if _, err := h.collectSample(ctx, client, restore.guardDir, trafficSample{}); err != nil {
+			t.Fatal(err)
+		}
+		points := h.clientPoints(ctx, "alice", time.Now().UnixMilli(), 0)
+		if requests != wantRequests || len(points) != wantRows {
+			t.Fatalf("got %d requests and %d samples, want %d and %d", requests, len(points), wantRequests, wantRows)
+		}
+	}
+	lock, err := lockRestore(ctx, restore.guardDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	poll(0, 1)
+	if err := restore.markRestore(); err != nil {
+		t.Fatal(err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	poll(0, 1) // Web exited during the restore, leaving its marker behind.
+	if err := restore.clearRestoreMarker(); err != nil {
+		t.Fatal(err)
+	}
+	poll(1, 0) // The empty client list is now committed and can prune history.
+}
+
 func TestTrafficAPI(t *testing.T) {
-	s := &webServer{}
-	s.traffic.path = filepath.Join(t.TempDir(), "history.db")
-	defer s.traffic.close()
+	j := &journal{traffic: trafficHistory{path: filepath.Join(t.TempDir(), "history.db")}}
+	defer j.traffic.close()
+	s := newWebServer(seedLegacyHTTPAccount(t, accountHTTPLegacyPassword))
+	events := j.handler()
+	s.eventsClient = &http.Client{Transport: trafficTransport(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		events.ServeHTTP(w, r)
+		return w.Result(), nil
+	})}
 	handler := s.handler()
 	for _, cookie := range []string{"", "expired"} {
 		r := httptest.NewRequest("GET", "/api/v1/traffic", nil)
@@ -151,10 +202,12 @@ func TestTrafficAPI(t *testing.T) {
 			t.Fatalf("unprotected response: %d", w.Code)
 		}
 	}
+	anon := accountHTTPClient{handler: handler}
+	admin, _ := anon.login(t, "admin", accountHTTPLegacyPassword, administrator)
 	now := time.Now().UnixMilli()
 	points := []trafficPoint{{now - 12_000, 3, 4}, {now - 6000, 0, 1}}
 	for _, p := range points {
-		if err := s.traffic.record(t.Context(), p.Time, &p); err != nil {
+		if err := j.traffic.record(t.Context(), p.Time, &p); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -169,9 +222,8 @@ func TestTrafficAPI(t *testing.T) {
 		{"?minutes=", nil}, {"?minutes=720", nil}, {"?minutes=1440&since=0", nil},
 		{"?minutes=1440&minutes=43200", nil},
 	} {
-		r := httptest.NewRequest("GET", "/api/v1/traffic"+tc.query, nil)
-		w := httptest.NewRecorder()
-		s.traffic.handle(w, r)
+		r := admin.request(t, "GET", "/api/v1/traffic"+tc.query, nil)
+		w := admin.serve(r)
 		if tc.want == nil {
 			if w.Code != 400 {
 				t.Errorf("invalid %q returned %d", tc.query, w.Code)

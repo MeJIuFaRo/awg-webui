@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-var eventServices = []string{"init", "panel-addresses", "unbound", "awg", "dns", "web", "wgcf", "masque", "edge", "events"}
+var eventServices = []string{"awg", "unbound", "web", "events", "edge", "warp"}
 var eventLevels = []string{"ERROR", "WARNING", "INFO", "DEBUG"}
 
 const (
@@ -60,6 +60,7 @@ type journalConfig struct {
 }
 
 type journal struct {
+	traffic      trafficHistory
 	mu           sync.Mutex
 	dir, zone    string
 	config       journalConfig

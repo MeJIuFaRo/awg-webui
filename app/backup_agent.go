@@ -170,8 +170,8 @@ func (a *agent) validateRestorePort(port int, apply bool) error {
 	return nil
 }
 
-// A restore is stored together with its clients. The read-only identity
-// volume remains the installation default, including the legacy migration key.
+// A restore is stored together with its clients. The identity volume
+// retains the installation defaults.
 type serverOverride struct {
 	Server serverRecord
 	Base   config

@@ -3,7 +3,6 @@ package main
 import (
 	"archive/tar"
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -119,8 +118,8 @@ type backupHTTPFixture struct {
 func newBackupHTTPFixture(t *testing.T) *backupHTTPFixture {
 	t.Helper()
 	s := newWebServer(seedLegacyHTTPAccount(t, accountHTTPLegacyPassword))
-	dir := t.TempDir()
-	s.traffic.path = filepath.Join(dir, "history.db")
+	s.backupDir = t.TempDir()
+	s.restoreDir = t.TempDir()
 	agent := &backupHTTPSocket{
 		archive: []byte(`{"host":"source.example","port":31456,"clients":3,"warpEnabled":true,"warpNeedsConsent":true}`),
 		local:   []byte(`{"host":"local.example","clients":1,"warpNeedsConsent":false}`),
@@ -131,7 +130,7 @@ func newBackupHTTPFixture(t *testing.T) *backupHTTPFixture {
 		local:   backupHTTPTar(t, backupHTTPDNS(t, "local")...),
 	}
 	agent.live, dns.live = agent.archive, dns.archive
-	b := backupServices{agent: &http.Client{Transport: agent}, dns: &http.Client{Transport: dns}, dir: dir}
+	b := backupServices{agent: &http.Client{Transport: agent}, dns: &http.Client{Transport: dns}, dir: s.backupDir, guardDir: s.restoreDir}
 	mux := http.NewServeMux()
 	s.registerAccounts(mux)
 	s.registerBackup(mux, b.agent, b.dns)
@@ -167,8 +166,10 @@ func (f *backupHTTPFixture) upload(t *testing.T, op string, data []byte, status 
 
 func (f *backupHTTPFixture) checkClean(t *testing.T) {
 	t.Helper()
-	if files, err := os.ReadDir(f.services.dir); err != nil || len(files) != 0 {
-		t.Fatalf("unexpected files in the transfer directory: %v, %v", files, err)
+	for _, dir := range []string{f.services.dir, f.services.guardDir} {
+		if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+			t.Fatalf("unexpected files in the restore directories: %v, %v", files, err)
+		}
 	}
 }
 
@@ -370,15 +371,12 @@ func TestBackupHTTPRestoreFlagsAndRollback(t *testing.T) {
 
 func TestBackupHTTPFailedRollbackPausesChanges(t *testing.T) {
 	f := newBackupHTTPFixture(t)
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	f.server.stopTraffic = cancel
 	data := f.export(t)
 	f.agent.live, f.dns.live = f.agent.local, f.dns.local
 	f.agent.rejectWrites = 2 // both the restore and its compensation fail
 	f.upload(t, "restore", data, 500, true, true)
-	if ctx.Err() == nil || !f.services.pendingRestore() {
-		t.Fatal("collector still running or retry journal missing")
+	if !restoreInProgress(f.services.guardDir) || !f.services.pendingRestore() {
+		t.Fatal("collector barrier or retry journal missing")
 	}
 	calls := f.agent.calls + f.dns.calls
 	f.admin.checkSession(t, f.owner)

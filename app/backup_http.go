@@ -10,15 +10,14 @@ import (
 	"mime"
 	"net/http"
 	"os"
-	"path/filepath"
 	"time"
 )
 
 // All data access stays inside the existing service boundaries. The panel
 // neither mounts the server identity nor needs Docker or host credentials.
 type backupServices struct {
-	agent, dns *http.Client
-	dir        string
+	agent, dns    *http.Client
+	dir, guardDir string
 }
 
 func fetchBackup(ctx context.Context, client *http.Client, file *os.File, limit int64) error {
@@ -114,7 +113,7 @@ func (b backupServices) validate(ctx context.Context, a *configArchive) (vpnSumm
 	return info, book, nil
 }
 
-func (b backupServices) restore(ctx context.Context, s *webServer, a *configArchive, host, acceptWarp bool, accounts *accountBook) error {
+func (b backupServices) restore(ctx context.Context, s *webServer, a *configArchive, host, acceptWarp bool, accounts *accountBook) (resultErr error) {
 	old, err := b.capture(ctx, s.authDir)
 	if err != nil {
 		return errors.New("не удалось сохранить текущее состояние для отката")
@@ -127,6 +126,18 @@ func (b backupServices) restore(ctx context.Context, s *webServer, a *configArch
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	guard, err := lockRestore(ctx, b.guardDir)
+	if err != nil {
+		return errors.New("не удалось приостановить сбор статистики для восстановления")
+	}
+	defer guard.Close()
+	defer func() {
+		if !b.pendingRestore() {
+			if err := b.clearRestoreMarker(); err != nil {
+				resultErr = s.pauseForRecovery()
+			}
+		}
+	}()
 	if err = b.beginRestore(old, accounts != nil); err != nil {
 		if b.pendingRestore() {
 			return s.pauseForRecovery()
@@ -187,11 +198,7 @@ func (b backupServices) restore(ctx context.Context, s *webServer, a *configArch
 }
 
 func (s *webServer) registerBackup(mux *http.ServeMux, agent, dns *http.Client) {
-	dir := s.authDir
-	if s.traffic.path != "" {
-		dir = filepath.Dir(s.traffic.path)
-	}
-	b := backupServices{agent, dns, dir}
+	b := backupServices{agent: agent, dns: dns, dir: s.backupDir, guardDir: s.restoreDir}
 	for _, op := range []string{"export", "inspect", "restore"} {
 		mux.HandleFunc("POST /api/v1/backup/"+op, func(w http.ResponseWriter, r *http.Request) {
 			if currentAccount(r).Role != administrator {
@@ -244,7 +251,7 @@ func (s *webServer) registerBackup(mux *http.ServeMux, agent, dns *http.Client) 
 				failure(w, 413, "Размер архива превышает 112 МиБ")
 				return
 			}
-			a, err := newConfigArchive(dir)
+			a, err := newConfigArchive(b.dir)
 			if err != nil {
 				failure(w, 503, "Недоступно временное хранилище")
 				return

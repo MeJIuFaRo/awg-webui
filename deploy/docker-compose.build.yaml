@@ -2,29 +2,18 @@ x-web-build: &web-build
   image: awg-webui/web:local
   build: {context: ., dockerfile: deploy/Dockerfile, target: web}
   pull_policy: build
-x-edge-build: &edge-build
-  image: awg-webui/edge:local
-  build: {context: ., dockerfile: deploy/Dockerfile, target: edge}
-  pull_policy: build
-x-warp-build: &warp-build
-  image: awg-webui/warp:local
-  build: {context: ., dockerfile: warp/Dockerfile}
-  pull_policy: build
-
 services:
   events: *web-build
-  init: *web-build
-  udp-port: *web-build
   web: *web-build
-  edge: *edge-build
-  panel-addresses: *edge-build
-  wgcf: *warp-build
-  masque: *warp-build
+  edge:
+    image: awg-webui/edge:local
+    build: {context: ., dockerfile: deploy/Dockerfile, target: edge}
+    pull_policy: build
+  warp:
+    image: awg-webui/warp:local
+    build: {context: ., dockerfile: warp/Dockerfile}
+    pull_policy: build
   awg:
     image: awg-webui/awg:local
     build: {context: ., dockerfile: deploy/Dockerfile, target: agent}
-    pull_policy: build
-  dns:
-    image: awg-webui/dns:local
-    build: {context: ., dockerfile: deploy/Dockerfile, target: dns}
     pull_policy: build

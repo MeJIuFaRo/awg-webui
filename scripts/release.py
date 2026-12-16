@@ -14,8 +14,7 @@ import tempfile
 MANIFEST = "deploy/release.json"
 IMAGE = "mejiufaro/awg-webui"
 SERVICES = {
-    "web": "web", "init": "web", "events": "web", "udp-port": "web", "awg": "awg", "dns": "dns",
-    "wgcf": "warp", "masque": "warp", "edge": "edge", "panel-addresses": "edge",
+    "web": "web", "events": "web", "awg": "awg", "warp": "warp", "edge": "edge",
 }
 IMAGE_COUNTS = Counter(SERVICES.values())
 NUMBER = r"(?:0|[1-9][0-9]*)"
@@ -142,6 +141,8 @@ def package(out, tag, compose_yaml):
 
 def notes(tag, repo):
     base = f"https://github.com/{repo}/blob/{tag}"
+    install = ("Для v0.6.0 нужна чистая установка. Не выполняйте обновление поверх v0.5.2. "
+               if tag == "v0.6.0" else "Перед обновлением сверьтесь с инструкцией для своей версии. ")
     text = Path("docs/changelog.md").read_text(encoding="utf-8")
     heading = re.search(rf"(?m)^## {re.escape(tag)}[ \t]*$", text)
     changes = ""
@@ -152,8 +153,8 @@ def notes(tag, repo):
         f"[Установка]({base}/README.md#установка) · [Обновление]({base}/README.md#обновление) · "
         "[Docker Hub](https://hub.docker.com/r/mejiufaro/awg-webui/tags)\n\n"
         "Для новой установки сохраните docker-compose.yaml и переименуйте env.example в .env. "
-        "Пять образов `mejiufaro` используют `:latest`. Для обновления образов выполните "
-        "`docker compose pull && docker compose up -d`. Сохраните существующий `.env` и именованные тома. "
+        "Четыре образа `mejiufaro` используют `:latest`. "
+        f"{install}"
         "Контрольные суммы файлов приведены в SHA256SUMS.\n"
     )
 

@@ -1,4 +1,5 @@
-package main
+// Package paneladdr shares the host's LAN addresses with the isolated TLS service.
+package paneladdr
 
 import (
 	"errors"
@@ -16,7 +17,7 @@ const lanIPsPath = "/panel/lan-ips"
 
 var dockerBridgeName = regexp.MustCompile(`^br-[0-9a-f]{12}$`)
 
-func discoverLAN() error {
+func Discover() error {
 	addresses, err := configuredLANIPs(os.Getenv("WEB_LAN_IPS"), automaticLANIPs)
 	if err != nil {
 		return err
@@ -142,7 +143,7 @@ func writeLANIPs(path string, addresses []netip.Addr) error {
 	return os.Rename(f.Name(), path)
 }
 
-func readLAN() ([]string, error) {
+func Read() ([]string, error) {
 	return readLANIPs(lanIPsPath)
 }
 
