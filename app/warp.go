@@ -34,10 +34,17 @@ type warpStatus struct {
 	Error   string       `json:"error,omitempty"`
 }
 
-func chooseGateway(s warpStatus) (string, string) {
+type gatewayReply struct {
+	IP     string       `json:"ip"`
+	Active string       `json:"active"`
+	WGCF   gatewayState `json:"wgcf"`
+	Masque gatewayState `json:"masque"`
+}
+
+func chooseGateway(s warpStatus, active string) (string, string) {
 	if s.Enabled && s.Consent {
 		for _, g := range []gatewayState{s.WGCF, s.Masque} {
-			if g.Healthy && g.State == "connected" && gatewayAddress(g.IP) {
+			if g.Mode == active && g.Healthy && g.State == "connected" && gatewayAddress(g.IP) {
 				return g.Mode, g.IP
 			}
 		}
@@ -65,12 +72,16 @@ func bridgeAddress() string {
 	}
 	return ""
 }
-func readGateway(mode, source string, enabled bool) gatewayState {
-	unavailable := gatewayState{Mode: mode, State: "unavailable", Error: "Шлюз не отвечает"}
+func readGateway(socket, source string, enabled bool) gatewayReply {
+	unavailable := gatewayReply{
+		Active: "direct",
+		WGCF:   gatewayState{Mode: "wgcf", State: "unavailable", Error: "Шлюз не отвечает"},
+		Masque: gatewayState{Mode: "masque", State: "unavailable", Error: "Шлюз не отвечает"},
+	}
 	if !gatewayAddress(source) {
 		return unavailable
 	}
-	client := unixClient("/run/" + mode + "/control.sock")
+	client := unixClient(socket)
 	defer client.CloseIdleConnections()
 	path := "/disconnect"
 	message := object{}
@@ -88,10 +99,13 @@ func readGateway(mode, source string, enabled bool) gatewayState {
 		return unavailable
 	}
 	defer r.Body.Close()
-	var g gatewayState
-	if r.StatusCode != 200 || json.NewDecoder(r.Body).Decode(&g) != nil || g.Mode != mode || !gatewayAddress(g.IP) || g.IP == source {
+	var g gatewayReply
+	if r.StatusCode != 200 || json.NewDecoder(r.Body).Decode(&g) != nil || !gatewayAddress(g.IP) || g.IP == source ||
+		g.WGCF.Mode != "wgcf" || g.Masque.Mode != "masque" ||
+		(g.Active != "direct" && g.Active != "wgcf" && g.Active != "masque") {
 		return unavailable
 	}
+	g.WGCF.IP, g.Masque.IP = g.IP, g.IP
 	return g
 }
 
@@ -109,13 +123,14 @@ func warpPeers(s warpStatus, peers []peer) map[string]bool {
 
 type warpManager struct {
 	warpStatus
+	gatewayMode string
 	nextHop     string
 	initialized bool
 	rules       map[string]bool
 }
 
 func (m *warpManager) apply(peers []peer) error {
-	mode, hop := chooseGateway(m.warpStatus)
+	mode, hop := chooseGateway(m.warpStatus, m.gatewayMode)
 	if !m.initialized {
 		raw, e := command("ip", "-j", "-4", "rule", "show", "pref", warpPriority)
 		if e != nil {
@@ -135,7 +150,6 @@ func (m *warpManager) apply(peers []peer) error {
 		}
 	}
 	if !m.initialized || m.nextHop != hop {
-		candidate := m.warpStatus
 		for {
 			args := []string{"-4", "route", "replace", "table", warpTable}
 			if hop == "" {
@@ -150,12 +164,7 @@ func (m *warpManager) apply(peers []peer) error {
 				return e
 			}
 			m.Error = "Маршрут через " + mode + " недоступен. Выбран резервный выход."
-			if mode == "wgcf" {
-				candidate.WGCF.Healthy = false
-			} else {
-				candidate.Masque.Healthy = false
-			}
-			mode, hop = chooseGateway(candidate)
+			mode, hop = "direct", ""
 		}
 		m.nextHop = hop
 		m.initialized = true
@@ -197,11 +206,8 @@ func (m *warpManager) apply(peers []peer) error {
 func (a *agent) refreshWarp(peers []peer) error {
 	m := &a.warp
 	source := bridgeAddress()
-	enabled := m.Enabled && m.Consent
-	wg := make(chan gatewayState, 1)
-	go func() { wg <- readGateway("wgcf", source, enabled) }()
-	m.Masque = readGateway("masque", source, enabled)
-	m.WGCF = <-wg
+	gateway := readGateway("/run/warp/control.sock", source, m.Enabled && m.Consent)
+	m.gatewayMode, m.WGCF, m.Masque = gateway.Active, gateway.WGCF, gateway.Masque
 	m.Error = ""
 	if e := m.apply(peers); e != nil {
 		m.Error = "Не удалось обновить маршрут WARP"

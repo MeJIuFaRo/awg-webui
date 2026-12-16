@@ -15,10 +15,12 @@ import (
 )
 
 const eventSocket = "/run/events/api.sock"
+const trafficRoute = "GET /api/v1/traffic"
 
 var eventRoutes = []string{
 	"GET /api/v1/events", "GET /api/v1/settings/logging", "PUT /api/v1/settings/logging",
 	"GET /api/v1/time", "PUT /api/v1/time", "POST /api/v1/time/sync",
+	trafficRoute,
 }
 
 func (j *journal) saveLocked(cfg journalConfig) error {
@@ -142,6 +144,7 @@ func (j *journal) timeHandler(w http.ResponseWriter, r *http.Request) {
 func (j *journal) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) })
+	mux.HandleFunc(trafficRoute, j.traffic.handle)
 	mux.HandleFunc("GET /api/v1/events", func(w http.ResponseWriter, r *http.Request) {
 		q, err := queryEvents(r.URL.Query())
 		if err != nil {
@@ -188,7 +191,7 @@ func eventsMain() error {
 	if err != nil {
 		return err
 	}
-	packets, err := net.ListenPacket("udp4", ":5514")
+	packets, err := net.ListenPacket("udp4", net.JoinHostPort("127.0.0.1", env("EVENTS_PORT", "15514")))
 	if err != nil {
 		return err
 	}
@@ -204,9 +207,14 @@ func eventsMain() error {
 	if err := os.Chmod(eventSocket, 0600); err != nil {
 		return err
 	}
+	if err := startHostServices(); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go j.clock.run(ctx)
+	j.traffic.path = "/traffic/history.db"
+	go j.traffic.collect(ctx, unixClient(metricsSocket), restoreStateDir)
 	srv := &http.Server{Handler: j.handler(), ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 12 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
 	done := make(chan error, 2)
 	go func() { done <- j.listen(packets) }()

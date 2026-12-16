@@ -84,7 +84,7 @@ func TestJournalRotation(t *testing.T) {
 					count = 520
 				}
 				for k := 0; k < count; k++ {
-					if err := j.write(eventRecord{Time: now.UnixMilli(), Level: "DEBUG", Service: "dns", Message: strings.Repeat("x", 1980) + fmt.Sprint(i, k)}, now); err != nil {
+					if err := j.write(eventRecord{Time: now.UnixMilli(), Level: "DEBUG", Service: "awg", Message: strings.Repeat("x", 1980) + fmt.Sprint(i, k)}, now); err != nil {
 						t.Fatal(err)
 					}
 				}

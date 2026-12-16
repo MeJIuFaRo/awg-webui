@@ -45,10 +45,6 @@ func listenControl(path string) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Chown(path, -1, 10001); err != nil {
-		ln.Close()
-		return nil, err
-	}
 	if err := os.Chmod(path, 0660); err != nil {
 		ln.Close()
 		return nil, err

@@ -55,49 +55,34 @@ services:
       driver: syslog
       options: {<<: *log-options, tag: awg-ui-events}
     command: ["events"]
+    # One host-facing service for loopback syslog, LAN discovery and UDP handoff.
+    # No tunnel, VPN secrets, credentials or Docker socket are mounted here.
+    network_mode: host
+    user: "0:0"
     cap_drop: [ALL]
+    # The launcher switches to UID 10001, retaining only permission to bind low ports.
+    cap_add: [SETUID, SETGID, NET_BIND_SERVICE]
     read_only: true
-    networks: [journal]
-    ports:
-      - "127.0.0.1:${EVENTS_PORT:-15514}:5514/udp"
     environment:
       TZ: "${TZ:-Europe/Moscow}"
-      GOMEMLIMIT: 48MiB
+      EVENTS_PORT: "${EVENTS_PORT:-15514}"
+      AWG_PORT: "${AWG_PORT:-}"
+      WEB_LAN_IPS: "${WEB_LAN_IPS:-auto}"
+      GOMEMLIMIT: 96MiB
     volumes:
       - events:/events
+      - traffic:/traffic
       - eventrun:/run/events
+      - metrics:/run/metrics:ro
+      - restore:/restore:ro
+      - port-run:/run/awg-port
+      - panel_addresses:/panel
     healthcheck:
       test: ["CMD", "/app", "check-events"]
       interval: 10s
       start_interval: 1s
       start_period: 12s
       timeout: 4s
-
-  init:
-    image: mejiufaro/awg-webui:latest
-    logging:
-      driver: syslog
-      options: {<<: *log-options, tag: awg-ui-init}
-    depends_on:
-      events: {condition: service_healthy, required: false}
-    user: "0:0"
-    command: ["init"]
-    environment:
-      <<: *awg-config
-      SERVER_HOST: "${SERVER_HOST:-}"
-      WEB_USERNAME: "${WEB_USERNAME:-admin}"
-      WEB_PASSWORD: "${WEB_PASSWORD:-}"
-      ACME_EMAIL: "${ACME_EMAIL:-}"
-      ACME_STAGING: "${ACME_STAGING:-false}"
-    networks: [admin]
-    volumes:
-      - identity:/secret
-      - state:/state
-      - auth:/auth
-      - proxy:/proxy
-      - dnsdata:/dnsdata
-      - dnsrun:/run/dns
-      - agentrun:/run/agent
 
   unbound:
     <<: *runtime
@@ -106,109 +91,89 @@ services:
       driver: syslog
       options: {<<: *log-options, tag: awg-ui-unbound}
     depends_on:
-      events: {condition: service_healthy, required: false}
+      events: {condition: service_healthy}
     container_name: amnezia-dns
     networks:
       vpn:
         ipv4_address: "${AWG_DNS:-172.29.172.254}"
 
-  udp-port:
+  warp:
     <<: *runtime
-    image: mejiufaro/awg-webui:latest
+    image: mejiufaro/awg-webui-warp:latest
     logging:
       driver: syslog
-      options: {<<: *log-options, tag: awg-ui-udp-port}
+      options: {<<: *log-options, tag: awg-ui-warp}
     depends_on:
-      events: {condition: service_healthy, required: false}
-    command: ["udp-port"]
-    network_mode: host
-    user: "0:0"
-    cap_drop: [ALL]
-    cap_add: [NET_BIND_SERVICE]
-    read_only: true
-    environment:
-      AWG_PORT: "${AWG_PORT:-}"
+      events: {condition: service_healthy}
+    networks: [vpn]
+    cap_add: [NET_ADMIN, NET_RAW]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+      net.ipv4.conf.all.rp_filter: "2"
+      net.ipv4.conf.default.rp_filter: "2"
+      net.ipv6.conf.all.disable_ipv6: "0"
     volumes:
-      - port-run:/run/awg-port
+      - warp-control:/run/gateway
+      - wgcf-state:/var/lib/awg-warp
+      - masque-account:/var/lib/cloudflare-warp
+      - masque-cache:/var/cache/awg-warp
+    tmpfs: [/run/cloudflare-warp, /var/log/cloudflare-warp]
     healthcheck:
-      test: ["CMD", "/app", "check-udp-port"]
-      interval: 10s
-      start_interval: 1s
+      test: ["CMD", "python3", "-I", "-B", "/opt/awg-warp/gateway.py", "check"]
+      interval: 15s
       start_period: 12s
-      timeout: 2s
+      start_interval: 2s
+      timeout: 5s
 
   awg:
     <<: *runtime
-    labels:
-      org.awg-webui.endpoint: "${SERVER_HOST:-auto}"
     image: mejiufaro/awg-webui-awg:latest
     logging:
       driver: syslog
       options: {<<: *log-options, tag: awg-ui-awg}
     container_name: amnezia-awg2
     depends_on:
-      events: {condition: service_healthy, required: false}
-      init: {condition: service_completed_successfully}
-      udp-port: {condition: service_healthy}
+      events: {condition: service_healthy}
       unbound: {condition: service_started}
-      wgcf: {condition: service_started}
-      masque: {condition: service_started}
+      warp: {condition: service_started}
     cap_drop: [ALL]
-    cap_add: [NET_ADMIN, NET_RAW, CHOWN, DAC_OVERRIDE]
+    # SETUID/SETGID let the agent launch the DNS filter without its own capabilities.
+    cap_add: [NET_ADMIN, NET_RAW, CHOWN, DAC_OVERRIDE, SETUID, SETGID]
     devices: ["/dev/net/tun:/dev/net/tun"]
     sysctls:
       net.ipv4.ip_forward: "1"
       net.ipv4.conf.all.src_valid_mark: "1"
     environment:
       <<: *awg-config
+      SERVER_HOST: "${SERVER_HOST:-}"
+      ACME_EMAIL: "${ACME_EMAIL:-}"
+      ACME_STAGING: "${ACME_STAGING:-false}"
       AWG_PORT_SOCKET: /run/awg-port/bind.sock
+      TZ: "${TZ:-Europe/Moscow}"
+      DNS_FILTER_ENABLED: "${DNS_FILTER_ENABLED:-false}"
+      DNS_AUTO_UPDATE: "${DNS_AUTO_UPDATE:-true}"
+      DNS_UPDATE_TIME: "${DNS_UPDATE_TIME:-04:30}"
     networks: [vpn]
     read_only: true
     tmpfs: [/tmp, /run]
     volumes:
-      - identity:/secret:ro
+      - identity:/secret
       - state:/state
-      - proxy:/proxy:ro
-      - dnsrun:/run/dns:ro
+      - proxy:/proxy
+      - dnsdata:/dnsdata
+      - dnsrun:/run/dns
       - agentrun:/run/agent
+      - metrics:/run/metrics
       - port-run:/run/awg-port:ro
-      - wgcf-control:/run/wgcf:ro
-      - masque-control:/run/masque:ro
+      - warp-control:/run/warp:ro
     healthcheck:
       test: ["CMD", "/app", "check-agent"]
-      start_period: 30s
+      start_period: 40s
+      start_interval: 1s
       interval: 10s
       timeout: 5s
       retries: 4
-
-  dns:
-    <<: *runtime
-    image: mejiufaro/awg-webui-dns:latest
-    logging:
-      driver: syslog
-      options: {<<: *log-options, tag: awg-ui-dns}
-    network_mode: service:awg
-    depends_on:
-      events: {condition: service_healthy, required: false}
-      awg: {condition: service_started, restart: true}
-    cap_drop: [ALL]
-    read_only: true
-    tmpfs: [/tmp]
-    environment:
-      TZ: "${TZ:-Europe/Moscow}"
-      AWG_DNS: "${AWG_DNS:-172.29.172.254}"
-      DNS_FILTER_ENABLED: "${DNS_FILTER_ENABLED:-false}"
-      DNS_AUTO_UPDATE: "${DNS_AUTO_UPDATE:-true}"
-      DNS_UPDATE_TIME: "${DNS_UPDATE_TIME:-04:30}"
-      GOMEMLIMIT: 200MiB
-      GOMAXPROCS: "1"
-    volumes:
-      - dnsdata:/dnsdata
-      - dnsrun:/run/dns
-    healthcheck:
-      test: ["CMD", "/dnsd", "check"]
-      interval: 10s
-      timeout: 5s
 
   web:
     <<: *runtime
@@ -217,86 +182,30 @@ services:
       driver: syslog
       options: {<<: *log-options, tag: awg-ui-web}
     depends_on:
-      events: {condition: service_healthy, required: false}
-      init: {condition: service_completed_successfully}
-      dns: {condition: service_started}
+      events: {condition: service_healthy}
+      awg: {condition: service_healthy}
     networks: [admin]
     environment:
+      WEB_USERNAME: "${WEB_USERNAME:-admin}"
+      WEB_PASSWORD: "${WEB_PASSWORD:-}"
       GOMEMLIMIT: 72MiB
       GOGC: "60"
     read_only: true
     cap_drop: [ALL]
+    group_add: ["10002"]
     volumes:
-      - auth:/auth:rw
-      - traffic:/traffic
+      - auth:/auth
+      - auth-key:/auth-key
+      - restore:/restore
       - agentrun:/run/agent:ro
       - dnsrun:/run/dns:ro
       - eventrun:/run/events:ro
     healthcheck:
       test: ["CMD", "/app", "check-web"]
+      start_period: 15s
+      start_interval: 1s
       interval: 10s
       timeout: 5s
-
-  wgcf:
-    <<: *runtime
-    image: mejiufaro/awg-webui-warp:latest
-    logging:
-      driver: syslog
-      options: {<<: *log-options, tag: awg-ui-wgcf}
-    depends_on:
-      events: {condition: service_healthy, required: false}
-    networks: [vpn]
-    cap_add: [NET_ADMIN, NET_RAW]
-    environment: {WARP_MODE: wgcf}
-    sysctls:
-      net.ipv4.ip_forward: "1"
-      net.ipv4.conf.all.rp_filter: "2"
-      net.ipv4.conf.default.rp_filter: "2"
-    volumes:
-      - wgcf-control:/run/gateway
-      - wgcf-state:/var/lib/awg-warp
-
-  masque:
-    <<: *runtime
-    image: mejiufaro/awg-webui-warp:latest
-    logging:
-      driver: syslog
-      options: {<<: *log-options, tag: awg-ui-masque}
-    depends_on:
-      events: {condition: service_healthy, required: false}
-    networks: [vpn]
-    cap_add: [NET_ADMIN, NET_RAW]
-    devices: ["/dev/net/tun:/dev/net/tun"]
-    environment: {WARP_MODE: masque}
-    sysctls:
-      net.ipv4.ip_forward: "1"
-      net.ipv4.conf.all.rp_filter: "2"
-      net.ipv4.conf.default.rp_filter: "2"
-      net.ipv6.conf.all.disable_ipv6: "0"
-    volumes:
-      - masque-control:/run/gateway
-      - masque-state:/var/lib/awg-warp
-      - masque-account:/var/lib/cloudflare-warp
-      - masque-cache:/var/cache/awg-warp
-    tmpfs: [/run/cloudflare-warp, /var/log/cloudflare-warp]
-
-  # Read host interface addresses once. No Docker socket, keys or host mounts.
-  panel-addresses:
-    image: mejiufaro/awg-webui-edge:latest
-    logging:
-      driver: syslog
-      options: {<<: *log-options, tag: awg-ui-panel-addresses}
-    depends_on:
-      events: {condition: service_healthy, required: false}
-    command: ["discover"]
-    network_mode: host
-    cap_drop: [ALL]
-    read_only: true
-    security_opt: [no-new-privileges:true]
-    environment:
-      WEB_LAN_IPS: "${WEB_LAN_IPS:-auto}"
-    volumes:
-      - panel_addresses:/panel
 
   edge:
     <<: *runtime
@@ -309,10 +218,8 @@ services:
       driver: syslog
       options: {<<: *log-options, tag: awg-ui-edge}
     depends_on:
-      events: {condition: service_healthy, required: false}
-      init: {condition: service_completed_successfully}
-      panel-addresses: {condition: service_completed_successfully, restart: true}
-      web: {condition: service_started}
+      events: {condition: service_healthy}
+      web: {condition: service_healthy}
     networks: [admin]
     ports:
       - "80:80/tcp"
@@ -322,10 +229,15 @@ services:
       - certificates:/data
       - caddy_config:/config
       - panel_addresses:/panel:ro
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/awg-edge", "check"]
+      interval: 15s
+      start_period: 40s
+      start_interval: 4s
+      timeout: 5s
 
 networks:
   admin: {}
-  journal: {}
   vpn:
     name: amnezia-dns-net
     driver: bridge
@@ -340,9 +252,12 @@ volumes:
   events:
   eventrun:
   traffic:
+  metrics:
+  restore:
   state:
   identity:
   auth:
+  auth-key:
   dnsdata:
   dnsrun:
   agentrun:
@@ -351,9 +266,7 @@ volumes:
   panel_addresses:
   certificates:
   caddy_config:
-  wgcf-control:
+  warp-control:
   wgcf-state:
-  masque-control:
-  masque-state:
   masque-account:
   masque-cache:

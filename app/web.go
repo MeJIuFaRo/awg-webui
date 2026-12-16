@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -11,7 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"path/filepath"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -54,27 +53,33 @@ type certificateInfo struct {
 }
 type webServer struct {
 	sync.Mutex
-	configMu  sync.RWMutex
-	backupMu  sync.Mutex
-	authDir   string
-	sessions  map[string]webSession
-	rates     map[string]rate
-	loginGate chan struct{}
-	certMu    sync.Mutex
-	certHost  string
-	cert      certificateInfo
-	certCheck time.Time
-	traffic   trafficHistory
+	configMu     sync.RWMutex
+	backupMu     sync.Mutex
+	authDir      string
+	backupDir    string
+	restoreDir   string
+	eventsClient *http.Client
+	sessions     map[string]webSession
+	rates        map[string]rate
+	loginGate    chan struct{}
+	certMu       sync.Mutex
+	certHost     string
+	cert         certificateInfo
+	certCheck    time.Time
 
 	// Written under both configMu and backupMu. Readers hold either lock.
 	recoveryPending bool
-	stopTraffic     context.CancelFunc
 }
 
 const cookieName = "__Host-awg"
 
 func newWebServer(dir string) *webServer {
-	return &webServer{authDir: dir, sessions: map[string]webSession{}, rates: map[string]rate{}, loginGate: make(chan struct{}, 1)}
+	events := unixClient(eventSocket)
+	events.Timeout = 13 * time.Second
+	return &webServer{
+		authDir: dir, backupDir: dir, restoreDir: dir, eventsClient: events,
+		sessions: map[string]webSession{}, rates: map[string]rate{}, loginGate: make(chan struct{}, 1),
+	}
 }
 func (s *webServer) certificate(addr, host string) certificateInfo {
 	if host == "" {
@@ -143,7 +148,7 @@ func (s *webServer) proxy(client *http.Client) http.HandlerFunc {
 			return
 		}
 		req.Header.Set("Content-Type", "application/json")
-		if r.Pattern == "GET /api/v1/events" {
+		if r.Pattern == "GET /api/v1/events" || r.Pattern == trafficRoute {
 			req.URL.RawQuery = r.URL.RawQuery
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/v1/time") {
@@ -212,17 +217,14 @@ func (s *webServer) handler() http.Handler {
 	})
 	agentClient := unixClient(sockAgent)
 	s.registerBackup(mux, agentClient, dnsClient)
-	mux.HandleFunc("GET /api/v1/traffic", s.traffic.handle)
 	for _, p := range agentRoutes {
 		mux.HandleFunc(p, s.proxy(agentClient))
 	}
 	for _, p := range dnsRoutes {
 		mux.HandleFunc(p, s.proxy(dnsClient))
 	}
-	events := unixClient(eventSocket)
-	events.Timeout = 13 * time.Second
 	for _, p := range eventRoutes {
-		mux.HandleFunc(p, s.proxy(events))
+		mux.HandleFunc(p, s.proxy(s.eventsClient))
 	}
 	public := http.NewServeMux()
 	public.Handle("/api/", s.authorize(mux))
@@ -241,16 +243,19 @@ func (s *webServer) handler() http.Handler {
 	})
 }
 func webMain() error {
+	if err := initializeWeb(); err != nil {
+		return err
+	}
 	s := newWebServer("/auth")
-	s.traffic.path = "/traffic/history.db"
-	backup := backupServices{unixClient(sockAgent), dnsClient, filepath.Dir(s.traffic.path)}
+	s.backupDir = "/auth/backups"
+	s.restoreDir = restoreStateDir
+	if err := os.MkdirAll(s.backupDir, 0700); err != nil {
+		return err
+	}
+	backup := backupServices{agent: unixClient(sockAgent), dns: dnsClient, dir: s.backupDir, guardDir: s.restoreDir}
 	if err := backup.recover(s); err != nil {
 		return errors.New("не удалось завершить откат настроек при запуске")
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	s.stopTraffic = cancel
-	go s.traffic.collect(ctx, unixClient(sockAgent), &s.configMu)
 	server := &http.Server{Addr: ":8080", Handler: s.handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 45 * time.Second, WriteTimeout: 130 * time.Second, IdleTimeout: 65 * time.Second, MaxHeaderBytes: 32768}
 	return server.ListenAndServe()
 }

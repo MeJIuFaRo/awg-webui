@@ -1,32 +1,123 @@
 #!/bin/sh
-# Cold backup. Run from the Compose directory. The supplied path must be new.
+# Cold backup from the Compose directory on the local Docker host.
 set -eu
-[ "$#" = 1 ] || { echo "usage: sh scripts/backup.sh /safe/new.tar.gz" >&2; exit 2; }
-[ -f docker-compose.yaml ] && [ -f .env ] || exit 1
-archive=$1
-umask 077
-set -C
-exec 3>"$archive"
-image=$(docker compose images -q web | head -n1)
-[ -n "$image" ] || { echo "web container missing" >&2; exit 1; }
-set -- --network none --read-only --user 0:0
-for v in identity state auth dnsdata certificates proxy; do
-  docker volume inspect "awg-webui_$v" >/dev/null
-  set -- "$@" --mount "type=volume,source=awg-webui_$v,destination=/snapshot/$v,readonly"
-done
-extras=""
-for v in traffic wgcf-state masque-state masque-account events; do
-  if docker volume inspect "awg-webui_$v" >/dev/null 2>&1; then
-    set -- "$@" --mount "type=volume,source=awg-webui_$v,destination=/snapshot/$v,readonly"
-    extras="$extras $v"
-  fi
-done
-set -- "$@" --mount "type=bind,source=$PWD/.env,destination=/snapshot/.env,readonly"
-gateways=$(docker compose config --services | grep -Ex 'wgcf|masque' || true)
-journal=$(docker compose config --services | grep -x events || true)
-trap 'docker compose start $journal unbound $gateways awg dns web edge >&2' EXIT
-docker compose stop edge web dns awg $gateways unbound $journal >&2
-docker run --rm "$@" --entrypoint tar "$image" -C /snapshot -czf - .env identity state auth dnsdata certificates proxy $extras >&3
-exec 3>&-
-tar tzf "$archive" >/dev/null
-echo "Backup verified: $archive"
+exec python3 - "$@" <<'PY'
+import fcntl
+import gzip
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tarfile
+
+
+DOCKER = ("docker", "--host", "unix:///var/run/docker.sock")
+COMPOSE = (*DOCKER, "compose", "-p", "awg-webui")
+VOLUMES = (
+    "identity", "state", "auth", "auth-key", "dnsdata", "certificates", "proxy",
+    "traffic", "wgcf-state", "masque-account", "events", "restore",
+)
+CACHE = "masque-cache"
+
+
+def docker_output(*args):
+    return subprocess.check_output((*DOCKER, *args), text=True).strip()
+
+
+def volume_path(volume, root):
+    name = f"awg-webui_{volume}"
+    data = json.loads(docker_output("volume", "inspect", name))[0]
+    if data["Driver"] != "local" or data["Scope"] != "local" or data.get("Options"):
+        raise ValueError(f"Expected a local Docker volume without driver options: {name}")
+    path = Path(data["Mountpoint"]).resolve(strict=True)
+    if path != root / name / "_data" or not path.is_dir():
+        raise ValueError(f"Volume is not accessible at its local Docker mountpoint: {name}")
+    return path
+
+
+def regular_or_directory(member):
+    if not (member.isdir() or member.isfile()):
+        raise ValueError(f"Unsupported entry in volume: {member.name}")
+    return member
+
+
+def backup(destination, root):
+    volumes = list(VOLUMES)
+    existing = docker_output("volume", "ls", "--format", "{{.Name}}").splitlines()
+    if f"awg-webui_{CACHE}" in existing:
+        volumes.append(CACHE)
+    paths = {volume: volume_path(volume, root) for volume in volumes}
+    target = destination.resolve()
+    if any(path == target or path in target.parents for path in paths.values()):
+        raise ValueError("Place the backup outside volumes being archived")
+
+    env = Path(".env").resolve(strict=True)
+    if not env.is_file():
+        raise ValueError("Expected a regular .env file")
+    running = subprocess.check_output(
+        (*COMPOSE, "ps", "--status", "running", "--services"), text=True
+    ).splitlines()
+
+    with destination.open("x+b") as output:
+        inode = os.fstat(output.fileno())
+        verified = False
+        try:
+            subprocess.run((*COMPOSE, "stop"), check=True)
+            for volume in volumes:
+                if docker_output("ps", "-q", "--filter", f"volume=awg-webui_{volume}"):
+                    raise ValueError(f"Volume is still in use: awg-webui_{volume}")
+            marker = paths["restore"] / ".restore-in-progress"
+            if os.path.lexists(marker):
+                raise ValueError("Configuration restore is pending. Let AWG WebUI finish recovery before taking a backup.")
+            with tarfile.open(fileobj=output, mode="w:gz", compresslevel=6) as archive:
+                archive.add(env, arcname=".env", filter=regular_or_directory)
+                for volume, path in paths.items():
+                    archive.add(path, arcname=volume, filter=regular_or_directory)
+                required = {".env", "identity/defaults.json", "state/peers.db", "auth/admin.json", "dnsdata/config.json"}
+                if missing := required - {member.name for member in archive.getmembers() if member.isfile()}:
+                    raise ValueError(f"Missing required backup files: {', '.join(sorted(missing))}")
+            output.flush()
+            os.fsync(output.fileno())
+            output.seek(0)
+            with gzip.GzipFile(fileobj=output, mode="rb") as compressed:
+                while compressed.read(1024 * 1024):
+                    pass
+            verified = True
+            print(f"Backup verified: {destination}", flush=True)
+        finally:
+            try:
+                if not verified and os.path.lexists(destination) and os.path.samestat(inode, destination.lstat()):
+                    destination.unlink()
+            finally:
+                if running:
+                    subprocess.run((*COMPOSE, "start", *running), check=True)
+
+
+def interrupt(signum, _frame):
+    raise InterruptedError(f"Interrupted by signal {signum}")
+
+
+if len(sys.argv) != 2:
+    sys.exit("usage: sudo sh scripts/backup.sh /safe/new.tar.gz")
+if sys.platform != "linux" or os.geteuid() != 0:
+    sys.exit("Run as root on the local Linux Docker host")
+if not Path("docker-compose.yaml").is_file() or not Path(".env").is_file():
+    sys.exit("Use the running project's Compose directory with its .env file")
+os.umask(0o077)
+for operation_signal in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+    signal.signal(operation_signal, interrupt)
+try:
+    volume_root = Path(docker_output("info", "--format", "{{.DockerRootDir}}")).resolve(strict=True) / "volumes"
+    lock = os.open(volume_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        backup(Path(sys.argv[1]), volume_root)
+    finally:
+        os.close(lock)
+except BlockingIOError:
+    sys.exit("Another cold backup or restore is running")
+except (OSError, EOFError, ValueError, subprocess.CalledProcessError, tarfile.TarError) as error:
+    sys.exit(f"Backup failed: {error}")
+PY

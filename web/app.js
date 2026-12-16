@@ -899,7 +899,7 @@ function mountWarp(){
     const next=toggle.checked;
     if(next&&!warpInfo.consent){
       toggle.checked=false;
-      showModal('Включить Cloudflare WARP?', 'Первая регистрация', `<div class="notice">Будут зарегистрированы два устройства WARP — для wgcf и MASQUE. Для клиентов с включённым WARP изменится адрес выхода в интернет. Системные службы сервера сохранят обычный маршрут.</div>
+      showModal('Включить Cloudflare WARP?', 'Первая регистрация', `<div class="notice">Сначала подключится wgcf. Если он недоступен, шлюз попробует MASQUE. Каждый способ регистрируется в Cloudflare при первом использовании. Во время переключения возможен прямой выход через IP сервера.</div>
        <sakuga-checkbox class="checkbox-label" name="accept" required><span>Я принимаю <a href="https://www.cloudflare.com/application/terms/" target="_blank" rel="noopener noreferrer">условия Cloudflare</a> для обеих регистраций.</span></sakuga-checkbox>`,
        async form=>{if(!form.elements.accept.checked)throw new Error('Подтвердите согласие с условиями Cloudflare');await changeWarp(true,true);},'Зарегистрировать и включить');
     }else changeWarp(next,false).catch(reportError);

@@ -8,7 +8,7 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import gateway as gw
 
@@ -54,16 +54,19 @@ class MasquePackageTests(unittest.TestCase):
 
 class ControllerTests(unittest.TestCase):
     def setUp(self):
-        self.backend = Mock(mode="wgcf", ip=IP)
-        self.ctrl = gw.Controller(self.backend)
-        thread = threading.Thread(target=self.ctrl.work, daemon=True)
-        thread.start()
-        self.addCleanup(thread.join, 1)
+        self.backend, self.masque = Mock(), Mock()
+        self.calls = Mock()
+        self.calls.attach_mock(self.backend, "wgcf")
+        self.calls.attach_mock(self.masque, "masque")
+        self.ctrl = gw.Controller(IP, {"wgcf": self.backend, "masque": self.masque})
+        self.worker = threading.Thread(target=self.ctrl.work, daemon=True)
+        self.worker.start()
+        self.addCleanup(self.worker.join, 1)
         self.addCleanup(self.ctrl.shutdown)
 
-    def wait(self, state):
+    def wait(self, mode, state):
         with self.ctrl.cv:
-            self.assertTrue(self.ctrl.cv.wait_for(lambda: self.ctrl.state == state, timeout=1))
+            self.assertTrue(self.ctrl.cv.wait_for(lambda: self.ctrl.states[mode][0] == state, timeout=2))
         return self.ctrl.status()
 
     def test_idle_and_invalid_requests_never_touch_service(self):
@@ -73,31 +76,77 @@ class ControllerTests(unittest.TestCase):
                         {**REQUEST, "source": "172.29.172.2\naccept"}):
             self.assertEqual(self.ctrl.request("POST", "/connect", request)[0], 400)
         self.assertEqual(self.ctrl.request("GET", "/connect", {})[0], 404)
-        self.assertEqual(self.ctrl.request("GET", "/status", {})[1]["state"], "off")
+        self.assertEqual(self.ctrl.request("GET", "/status", {})[1]["active"], "direct")
         self.ctrl.request("POST", "/disconnect", {})
-        self.assertEqual(self.backend.mock_calls, [])
+        self.assertEqual(self.calls.mock_calls, [])
 
     def test_connect_async_idempotent_then_stop(self):
         checked = threading.Event()
         self.backend.check.side_effect = lambda *args: checked.wait(1)
         for _ in range(3):
             code, status = self.ctrl.request("POST", "/connect", REQUEST)
-            self.assertEqual((code, status["state"]), (200, "connecting"))
+            self.assertEqual((code, status["wgcf"]["state"]), (200, "connecting"))
         checked.set()
-        self.assertTrue(self.wait("connected")["healthy"])
+        status = self.wait("wgcf", "connected")
+        self.assertEqual(status["active"], "wgcf")
+        self.assertTrue(status["wgcf"]["healthy"])
+        self.assertEqual(status["masque"]["state"], "off")
         self.backend.start.assert_called_once()
+        self.masque.start.assert_not_called()
         self.backend.guard.assert_called_with(SOURCE)
-        self.assertEqual(self.ctrl.request("POST", "/disconnect", {})[1]["state"], "off")
+        self.assertEqual(self.ctrl.request("POST", "/disconnect", {})[1]["wgcf"]["state"], "off")
         self.backend.guard.assert_called_with(None)
 
     def test_failed_probe_keeps_forwarding_closed_without_details(self):
         self.backend.check.side_effect = RuntimeError("private account details")
+        self.masque.check.side_effect = gw.Failure("Нет ответа")
         self.ctrl.request("POST", "/connect", REQUEST)
-        status = self.wait("error")
-        self.assertFalse(status["healthy"])
-        self.assertTrue(status["error"])
+        status = self.wait("masque", "error")
+        self.assertEqual(status["active"], "direct")
+        self.assertFalse(status["wgcf"]["healthy"])
+        self.assertTrue(status["wgcf"]["error"])
         self.assertNotIn("private", json.dumps(status))
-        self.backend.guard.assert_called_with(None)
+        self.backend.guard.assert_not_called()
+        self.masque.guard.assert_not_called()
+
+    def test_failed_active_tunnel_closes_guard_before_connecting_masque(self):
+        self.backend.check.side_effect = (None, gw.Failure("Нет ответа"))
+        with patch.object(gw, "CHECK_INTERVAL", 0.01):
+            self.ctrl.request("POST", "/connect", REQUEST)
+            status = self.wait("masque", "connected")
+        self.assertEqual(status["active"], "masque")
+        self.assertEqual(status["wgcf"]["state"], "error")
+        calls = self.calls.mock_calls
+        self.assertLess(calls.index(call.wgcf.guard(None)), calls.index(call.wgcf.stop()))
+        self.assertLess(calls.index(call.wgcf.stop()), calls.index(call.masque.start(self.ctrl.cancel, 0)))
+        self.assertLess(calls.index(call.masque.check(SOURCE, self.ctrl.cancel)),
+                        calls.index(call.masque.guard(SOURCE)))
+
+    def test_masque_releases_network_before_returning_to_wgcf(self):
+        outcomes = iter((gw.Failure("Нет ответа"), None))
+        def verify_wgcf(source, cancel):
+            error = next(outcomes, None)
+            if error is not None:
+                raise error
+        self.backend.check.side_effect = verify_wgcf
+        with patch.object(gw, "CHECK_INTERVAL", 0.005), patch.object(gw, "PREFERRED_RETRY_MIN", 0.02):
+            self.ctrl.request("POST", "/connect", REQUEST)
+            status = self.wait("wgcf", "connected")
+        self.assertEqual(status["active"], "wgcf")
+        self.assertEqual(status["masque"]["state"], "off")
+        calls = self.calls.mock_calls
+        self.assertLess(calls.index(call.masque.guard(SOURCE)), calls.index(call.masque.guard(None)))
+        self.assertLess(calls.index(call.masque.guard(None)), calls.index(call.masque.stop()))
+        self.assertLess(calls.index(call.masque.stop()), calls.index(call.wgcf.start(self.ctrl.cancel, 1)))
+
+    def test_cleanup_failure_does_not_start_the_other_tunnel(self):
+        self.backend.check.side_effect = gw.Failure("Нет ответа")
+        self.backend.stop.side_effect = gw.Failure("Не удалось удалить маршрут")
+        self.ctrl.request("POST", "/connect", REQUEST)
+        self.wait("wgcf", "error")
+        self.worker.join(1)
+        self.assertFalse(self.worker.is_alive())
+        self.masque.start.assert_not_called()
 
     def test_cancel_during_probe_cannot_enable_forwarding(self):
         started, release, stopped = threading.Event(), threading.Event(), threading.Event()
@@ -109,13 +158,14 @@ class ControllerTests(unittest.TestCase):
         release.set()
         self.assertTrue(stopped.wait(1))
         self.assertTrue(all(call.args == (None,) for call in self.backend.guard.call_args_list))
-        self.assertEqual(self.ctrl.status()["state"], "off")
+        self.assertEqual(self.ctrl.status()["wgcf"]["state"], "off")
+        self.masque.start.assert_not_called()
 
     def test_source_change_withdraws_old_permissions_and_rechecks(self):
         self.ctrl.request("POST", "/connect", REQUEST)
-        self.wait("connected")
+        self.wait("wgcf", "connected")
         self.ctrl.request("POST", "/connect", {**REQUEST, "source": "172.29.172.4"})
-        self.wait("connected")
+        self.wait("wgcf", "connected")
         self.assertEqual([c.args[0] for c in self.backend.guard.call_args_list],
                          [SOURCE, None, "172.29.172.4"])
 
@@ -136,16 +186,18 @@ class ControllerTests(unittest.TestCase):
             self.assertIn(f"HTTP/1.0 {expected}".encode(), response)
             result = json.loads(response.partition(b"\r\n\r\n")[2])
             if expected == 200:
-                self.assertEqual(result, {"mode": "wgcf", "ip": IP, "healthy": False,
-                                          "state": "off", "error": ""})
-        self.assertEqual(self.backend.mock_calls, [])
+                self.assertEqual(result, {"ip": IP, "active": "direct", **{
+                    mode: {"mode": mode, "healthy": False, "state": "off", "error": ""}
+                    for mode in gw.TUNNELS
+                }})
+        self.assertEqual(self.calls.mock_calls, [])
 
 
 class NetworkTests(unittest.TestCase):
     def test_offline_start(self):
         for mode in ("wgcf", "masque"):
             with patch.object(gw, "run") as run, patch.object(gw.subprocess, "Popen") as popen:
-                service = gw.Backend(mode, IP)
+                service = gw.Backend(mode)
                 service.guard(None)
                 self.assertEqual(run.call_count, 1)
                 self.assertEqual(run.call_args.args[0], "nft")
@@ -157,7 +209,7 @@ class NetworkTests(unittest.TestCase):
     def test_forward_guard_limits_both_directions(self):
         for mode, iface in (("masque", "CloudflareWARP"), ("wgcf", "wgcf0")):
             with patch.object(gw, "run") as run:
-                gw.Backend(mode, IP).guard(SOURCE)
+                gw.Backend(mode).guard(SOURCE)
                 rules = run.call_args.kwargs["data"]
                 self.assertIn("policy drop", rules)
                 self.assertIn(f'iifname "eth0" oifname "{iface}" ip saddr {SOURCE}', rules)
@@ -209,12 +261,12 @@ class NetworkTests(unittest.TestCase):
     def test_disabled_forwarding_is_not_healthy(self):
         with patch.object(gw, "run", return_value="0\n"), patch.object(gw, "probe") as probe:
             with self.assertRaises(gw.Failure):
-                gw.Backend("wgcf", IP).check(SOURCE, threading.Event())
+                gw.Backend("wgcf").check(SOURCE, threading.Event())
             probe.assert_not_called()
 
     def test_route_get_fails_closed_before_trace_on_direct_wan_or_wrong_return(self):
         for forward, reverse in (("eth0", "eth0"), ("wgcf0", "wgcf0"), ("wgcf0", "eth0")):
-            service = gw.Backend("wgcf", IP)
+            service = gw.Backend("wgcf")
             cancel = threading.Event()
             def fake(*args, **kwargs):
                 if args[0] == "cat":
@@ -235,6 +287,36 @@ class NetworkTests(unittest.TestCase):
                 self.assertTrue(any("oif" in c and "wgcf0" in c for c in commands))
                 self.assertFalse(any("default" in c and "table" not in c for c in commands))
 
+    def test_route_policy_is_replaced_between_tunnels(self):
+        rules = {}
+        def fake(*args, **kwargs):
+            if args[0:2] == ("ip", "-j"):
+                return "[]"
+            if "rule" not in args:
+                return ""
+            verb, _, priority, *selectors = args[args.index("rule") + 1:]
+            if verb == "show":
+                return rules.get(priority, "")
+            if verb == "add":
+                rules[priority] = f"{priority}:\tfrom all {' '.join(selectors[:-2])} proto 247\n"
+            if verb == "del":
+                self.assertEqual(selectors, ["protocol", "247"])
+                del rules[priority]
+            return ""
+
+        wgcf, masque = (gw.Backend(mode) for mode in gw.TUNNELS)
+        with patch.object(gw, "run", side_effect=fake) as run:
+            wgcf.routes()
+            wgcf.routes()
+            self.assertIn("iif wgcf0", rules["220"])
+            self.assertIn("oif wgcf0", rules["222"])
+            wgcf.stop()
+            self.assertEqual(rules, {})
+            run.assert_any_call("ip", "-4", "route", "flush", "table", gw.TABLE, "proto", "247")
+            masque.routes()
+            self.assertIn("iif CloudflareWARP", rules["220"])
+            self.assertIn("oif CloudflareWARP", rules["222"])
+
     def test_masque_reconnect_after_setup_failure_keeps_registration(self):
         with contextlib.ExitStack() as stack:
             folder = Path(stack.enter_context(tempfile.TemporaryDirectory()))
@@ -251,13 +333,17 @@ class NetworkTests(unittest.TestCase):
                     raise gw.Failure("test")
                 if "address" in args:
                     return '[{"addr_info": [{"local": "172.16.0.2"}]}]'
+                if args == ("ip", "-j", "link", "show"):
+                    return "[]"
+                if args == ("ip", "-j", "-4", "route", "get", "1.1.1.1"):
+                    return '[{"dev": "eth0"}]'
                 return ""
             run = stack.enter_context(patch.object(gw, "run", side_effect=fake))
-            service = gw.Backend("masque", IP)
+            service = gw.Backend("masque")
             with self.assertRaises(gw.Failure):
                 service.start(threading.Event(), 0)
             service.stop()
-            service = gw.Backend("masque", IP)
+            service = gw.Backend("masque")
             service.start(threading.Event(), 1)
             service.stop()
             cli = ("warp-cli", "--accept-tos")
@@ -268,12 +354,19 @@ class NetworkTests(unittest.TestCase):
             self.assertEqual(commands.count((*cli, "disconnect")), 2)
             self.assertEqual(daemon.return_value.terminate.call_count, 2)
 
+    def test_masque_stop_requires_the_direct_uplink(self):
+        service = gw.Backend("masque")
+        service.daemon = Mock(poll=Mock(return_value=1))
+        with patch.object(gw, "run", side_effect=("[]", '[{"dev": "CloudflareWARP"}]')):
+            with self.assertRaisesRegex(gw.Failure, "Не восстановлен основной маршрут"):
+                service.stop()
+
     @patch.object(gw, "prepare_masque")
     def test_masque_dead_daemon_cannot_register(self, prepare):
         with patch.object(gw.subprocess, "Popen") as daemon, patch.object(gw, "run") as run:
             daemon.return_value.poll.return_value = 1
             with self.assertRaises(gw.Failure):
-                gw.Backend("masque", IP).start(threading.Event(), 0)
+                gw.Backend("masque").start(threading.Event(), 0)
             prepare.assert_called_once()
             run.assert_not_called()
 
@@ -281,7 +374,7 @@ class NetworkTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work, patch.object(gw, "DATA", Path(work)):
             (Path(work) / "wgcf-account.toml").touch()
             with patch.object(gw, "run") as run, self.assertRaises(gw.Failure):
-                gw.Backend("wgcf", IP).start(threading.Event(), 0)
+                gw.Backend("wgcf").start(threading.Event(), 0)
             run.assert_not_called()
 
     def test_wgcf_reuses_private_account_and_profile(self):
@@ -300,7 +393,7 @@ class NetworkTests(unittest.TestCase):
                 return ""
             with patch.object(gw, "run", side_effect=fake) as run:
                 for _ in range(2):
-                    gw.Backend("wgcf", IP).wireguard(threading.Event(), 0)
+                    gw.Backend("wgcf").wireguard(threading.Event(), 0)
                 commands = [c.args for c in run.call_args_list]
                 self.assertEqual(sum(c[:2] == ("wgcf", "register") for c in commands), 1)
                 self.assertEqual(sum(c[:2] == ("wgcf", "generate") for c in commands), 1)

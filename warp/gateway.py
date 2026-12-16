@@ -2,13 +2,16 @@
 import base64
 import contextlib
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
 import re
 import signal
+import socket
 import socketserver
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -22,6 +25,10 @@ SOCKET = Path("/run/gateway/control.sock")
 NETWORK = ipaddress.IPv4Network("172.29.172.0/24")
 TUNNELS = {"wgcf": "wgcf0", "masque": "CloudflareWARP"}
 TABLE = "51907"
+RULE_PRIORITIES = ("220", "221", "222")
+CHECK_INTERVAL = 10
+RETRY_MIN, RETRY_MAX = 5, 90
+PREFERRED_RETRY_MIN, PREFERRED_RETRY_MAX = 60, 900
 
 
 class Failure(Exception):
@@ -182,10 +189,11 @@ def prepare_masque(cancel, cache=Path("/var/cache/awg-warp"), bindir=Path("/usr/
 
 
 class Backend:
-    def __init__(self, mode, ip):
-        self.mode, self.ip = mode, ip
+    def __init__(self, mode):
+        self.mode = mode
         self.tunnel = TUNNELS[mode]
         self.daemon = None
+        self.has_routes = False
 
     def guard(self, source):
         # A single atomic transaction keeps the default deny policy in place
@@ -220,18 +228,37 @@ table inet awg_warp {{
         # table. The VPN transport and registration keep the Docker default.
         run("ip", "-4", "route", "replace", "table", TABLE, "unreachable", "default",
             "metric", "32760", "proto", "247")
+        self.has_routes = True
         run("ip", "-4", "route", "replace", "table", TABLE, "default", "dev", self.tunnel,
             "metric", "10", "proto", "247")
-        for priority, selectors in (
-            ("220", ("to", str(NETWORK), "iif", self.tunnel, "lookup", "254")),
-            ("221", ("iif", "eth0", "lookup", TABLE)),
-            ("222", ("oif", self.tunnel, "lookup", TABLE)),
-        ):
-            rows = run("ip", "-4", "-N", "-d", "rule", "show", "pref", priority).strip()
-            if not rows:
+        for priority, selectors in zip(RULE_PRIORITIES, (
+            ("to", str(NETWORK), "iif", self.tunnel, "lookup", "254"),
+            ("iif", "eth0", "lookup", TABLE),
+            ("oif", self.tunnel, "lookup", TABLE),
+        )):
+            row = self.owned_rule(priority)
+            if not row:
                 run("ip", "-4", "rule", "add", "pref", priority, *selectors, "protocol", "247")
-            elif len(rows.splitlines()) != 1 or "proto 247" not in rows:
-                raise Failure("Конфликт правил маршрутизации WARP")
+            else:
+                fields = row.split()
+                pairs = set(zip(fields, fields[1:]))
+                if not set(zip(selectors[::2], selectors[1::2])).issubset(pairs):
+                    raise Failure("Конфликт правил маршрутизации WARP")
+
+    @staticmethod
+    def owned_rule(priority):
+        row = run("ip", "-4", "-N", "-d", "rule", "show", "pref", priority).strip()
+        if row and (len(row.splitlines()) != 1 or "proto 247" not in row):
+            raise Failure("Конфликт правил маршрутизации WARP")
+        return row
+
+    def clear_routes(self):
+        if self.has_routes:
+            for priority in RULE_PRIORITIES:
+                if self.owned_rule(priority):
+                    run("ip", "-4", "rule", "del", "pref", priority, "protocol", "247")
+            run("ip", "-4", "route", "flush", "table", TABLE, "proto", "247")
+            self.has_routes = False
 
     def check(self, source, cancel):
         if self.daemon is not None and self.daemon.poll() is not None:
@@ -340,10 +367,8 @@ table inet awg_warp {{
             self.masque(cancel)
 
     def stop(self):
-        if self.mode == "wgcf":
-            with contextlib.suppress(Failure):
-                run("ip", "link", "del", "dev", self.tunnel)
-        elif self.daemon is not None:
+        used_masque = self.daemon is not None
+        if self.daemon is not None:
             if self.daemon.poll() is None:
                 with contextlib.suppress(Failure):
                     run("warp-cli", "--accept-tos", "disconnect", timeout=3)
@@ -354,23 +379,44 @@ table inet awg_warp {{
                     self.daemon.kill()
                     self.daemon.wait(timeout=2)
             self.daemon = None
+        self.clear_routes()
+        links = json.loads(run("ip", "-j", "link", "show"))
+        if any(link["ifname"] == self.tunnel for link in links):
+            run("ip", "link", "del", "dev", self.tunnel)
+        if used_masque:
+            rows = json.loads(run("ip", "-j", "-4", "route", "get", "1.1.1.1"))
+            if len(rows) != 1 or rows[0].get("dev") != "eth0":
+                raise Failure("Не восстановлен основной маршрут после остановки MASQUE")
 
 
 class Controller:
-    """One serialized worker. A cancelled request can never reopen the guard."""
+    """Owns the forwarding policy. Only one tunnel runs at a time."""
 
-    def __init__(self, backend):
-        self.backend = backend
+    def __init__(self, ip, backends):
+        self.ip, self.backends = ip, backends
         self.cv = threading.Condition()
         self.cancel = threading.Event()
         self.source = None
         self.closing = False
-        self.state, self.error = "off", ""
+        self.active = "direct"
+        self.states = dict.fromkeys(TUNNELS, ("off", ""))
+
+    def set_state(self, mode, state, error=""):
+        self.states[mode] = (state, error)
+        self.cv.notify_all()
 
     def status(self):
         with self.cv:
-            return {"mode": self.backend.mode, "ip": self.backend.ip,
-                    "healthy": self.state == "connected", "state": self.state, "error": self.error}
+            result = {"ip": self.ip, "active": self.active}
+            for mode, (state, error) in self.states.items():
+                result[mode] = {"mode": mode, "healthy": state == "connected",
+                                "state": state, "error": error}
+            return result
+
+    def close_guard(self):
+        if self.active != "direct":
+            self.backends[self.active].guard(None)
+            self.active = "direct"
 
     def switch(self, source):
         with self.cv:
@@ -378,11 +424,11 @@ class Controller:
                 return
             if self.source is not None:
                 self.cancel.set()
-                self.backend.guard(None)
+                self.close_guard()
             self.cancel = threading.Event()
             self.source = source
-            self.state, self.error = ("connecting" if source else "off"), ""
-            self.cv.notify_all()
+            for mode in TUNNELS:
+                self.set_state(mode, "connecting" if source and mode == "wgcf" else "off")
 
     def request(self, method, path, body):
         if method == "GET" and path == "/status":
@@ -394,7 +440,7 @@ class Controller:
                 if not isinstance(body, dict) or body.get("accept") is not True:
                     raise ValueError
                 source = address(body.get("source"))
-                if source == self.backend.ip:
+                if source == self.ip:
                     raise ValueError
             except ValueError:
                 return 400, {"error": "Проверьте согласие на регистрацию и IPv4 контейнера AWG"}
@@ -403,6 +449,47 @@ class Controller:
             return 404, {"error": "Неизвестный запрос"}
         return 200, self.status()
 
+    def serve(self, mode, source, cancel, attempts):
+        backend = self.backends[mode]
+        retry_at = None
+        with self.cv:
+            pause(cancel)
+            self.set_state(mode, "connecting")
+        state, error = "off", ""
+        try:
+            backend.start(cancel, attempts[mode])
+            while True:
+                pause(cancel)
+                backend.check(source, cancel)
+                with self.cv:
+                    pause(cancel)
+                    backend.guard(source)
+                    if self.active != mode:
+                        self.active = mode
+                        self.set_state(mode, "connected")
+                attempts[mode] = 0
+                now = time.monotonic()
+                if mode == "masque" and retry_at is None:
+                    # MASQUE may change namespace routing. Stop it before
+                    # trying WireGuard from the ordinary Docker uplink.
+                    failures = max(0, attempts["wgcf"] - 1)
+                    retry_at = now + min(PREFERRED_RETRY_MAX, PREFERRED_RETRY_MIN * 2 ** min(failures, 5))
+                if retry_at is not None and now >= retry_at:
+                    return
+                pause(cancel, CHECK_INTERVAL if retry_at is None else min(CHECK_INTERVAL, retry_at - now))
+        except Cancelled:
+            raise
+        except Exception as exc:
+            attempts[mode] += 1
+            state = "error"
+            error = str(exc) if isinstance(exc, Failure) else "Ошибка службы WARP"
+        finally:
+            with self.cv:
+                if not cancel.is_set():
+                    self.close_guard()
+                    self.set_state(mode, state, error)
+            backend.stop()
+
     def work(self):
         while True:
             with self.cv:
@@ -410,34 +497,19 @@ class Controller:
                 if self.closing:
                     return
                 source, cancel = self.source, self.cancel
-            attempt = 0
-            while not cancel.is_set():
-                try:
-                    self.backend.start(cancel, attempt)
-                    while True:
-                        pause(cancel)
-                        self.backend.check(source, cancel)
-                        with self.cv:
-                            pause(cancel)
-                            self.backend.guard(source)
-                            self.state, self.error = "connected", ""
-                            self.cv.notify_all()
-                        attempt = 0
-                        pause(cancel, 10)
-                except Cancelled:
-                    break
-                except Exception as exc:
-                    with self.cv:
-                        if cancel.is_set():
-                            break
-                        self.backend.guard(None)
-                        self.state = "error"
-                        self.error = str(exc) if isinstance(exc, Failure) else "Ошибка службы WARP"
-                        self.cv.notify_all()
-                finally:
-                    self.backend.stop()
-                cancel.wait(min(90, 5 * (2 ** min(attempt, 5))))
-                attempt += 1
+            attempts = dict.fromkeys(TUNNELS, 0)
+            try:
+                while True:
+                    self.serve("wgcf", source, cancel, attempts)
+                    self.serve("masque", source, cancel, attempts)
+                    if attempts["masque"]:
+                        pause(cancel, min(RETRY_MAX, RETRY_MIN * 2 ** min(attempts["masque"] - 1, 5)))
+            except Cancelled:
+                continue
+            except Failure:
+                # Restart the namespace if a closed guard or cleanup could
+                # not be confirmed, instead of enabling a second tunnel.
+                return
 
     def shutdown(self):
         with self.cv:
@@ -476,18 +548,12 @@ def main():
     os.umask(0o077)
     if os.getuid() != 0:
         raise SystemExit("Требуется root внутри изолированного контейнера")
-    mode = os.environ.get("WARP_MODE")
-    if mode not in TUNNELS:
-        raise SystemExit("Задайте WARP_MODE=wgcf или masque")
-    for folder in (DATA, SOCKET.parent):
+    for folder in (DATA, CLOUDFLARE, SOCKET.parent):
         folder.mkdir(parents=True, exist_ok=True)
         folder.chmod(0o700)
-    if mode == "masque":
-        CLOUDFLARE.mkdir(exist_ok=True)
-        CLOUDFLARE.chmod(0o700)
-    backend = Backend(mode, own_ip())
-    backend.guard(None)
-    controller = Controller(backend)
+    backends = {mode: Backend(mode) for mode in TUNNELS}
+    backends["wgcf"].guard(None)
+    controller = Controller(own_ip(), backends)
     worker = threading.Thread(target=controller.work, daemon=True)
     stopping = threading.Event()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -512,5 +578,20 @@ def main():
             worker.join(timeout=8)
 
 
+def check_controller():
+    # A disabled WARP is healthy when the controller can still answer.
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(3)
+        sock.connect(str(SOCKET))
+        sock.sendall(b"GET /status HTTP/1.0\r\nHost: local\r\n\r\n")
+        with http.client.HTTPResponse(sock) as response:
+            response.begin()
+            if response.status != 200 or json.load(response)["active"] not in ("direct", *TUNNELS):
+                raise SystemExit("WARP controller unavailable")
+
+
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["check"]:
+        check_controller()
+    else:
+        main()
