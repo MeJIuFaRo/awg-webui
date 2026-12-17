@@ -11,6 +11,8 @@ import (
 	"net/netip"
 	"strings"
 	"time"
+
+	"github.com/MeJIuFaRo/awg-webui/loglevel"
 )
 
 // This table is private to the VPN network namespace. A throw route falls
@@ -170,7 +172,7 @@ func (m *warpManager) apply(peers []peer) error {
 		m.initialized = true
 	}
 	if m.Active != mode {
-		log.Printf("VPN egress: %s", mode)
+		loglevel.Infof("VPN egress: %s", mode)
 	}
 	m.Active = mode
 	want := warpPeers(m.warpStatus, peers)
@@ -220,6 +222,7 @@ func (a *agent) monitorWarp(ctx context.Context, done chan<- struct{}) {
 	defer close(done)
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
+	var nextError time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -232,8 +235,11 @@ func (a *agent) monitorWarp(ctx context.Context, done chan<- struct{}) {
 			if err == nil {
 				err = a.refreshWarp(peers)
 			}
-			if err != nil {
-				log.Print("WARP status refresh failed")
+			if err == nil {
+				nextError = time.Time{}
+			} else if loglevel.Enabled("ERROR") && !time.Now().Before(nextError) {
+				log.Print("ERROR WARP status refresh failed")
+				nextError = time.Now().Add(time.Minute)
 			}
 		}
 		a.mu.Unlock()
@@ -266,7 +272,7 @@ func (a *agent) warpRequest(w http.ResponseWriter, r *http.Request, peers []peer
 		m.Enabled = *v.Enabled
 		m.Consent = consent
 		if e := a.refreshWarp(peers); e != nil {
-			log.Print("warp route: ", e)
+			log.Print("ERROR WARP routing policy update failed")
 		}
 	}
 	respond(w, 200, m.warpStatus)

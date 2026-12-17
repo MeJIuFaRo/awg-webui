@@ -38,7 +38,7 @@
 #event-list {margin:0; padding:0; list-style:none}
 #event-list li {
   display:grid; align-items:baseline; gap:6px 15px;
-  grid-template-columns:144px minmax(96px,12%) 72px minmax(0,1fr);
+  grid-template-columns:144px minmax(150px,18%) 72px minmax(0,1fr);
   padding:12px var(--gutter); border-bottom:1px solid var(--line);
 }
 #event-list li:last-child {border-bottom:none}

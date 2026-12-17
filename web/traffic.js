@@ -1,27 +1,35 @@
 /* Rolling traffic history. Server timestamps are epoch milliseconds. */
 (() => {
   'use strict';
+  const tr = window.AWGI18n?.tr ?? (ru => ru);
   const PERIODS = new Map([
-    [15, '15 мин'], [60, '1 ч'], [180, '3 ч'], [360, '6 ч'],
-    [720, '12 ч'], [1440, '24 ч'], [10080, '7 дней'], [43200, '30 дней']
+    [15, () => tr('15 мин','15 min')], [60, () => tr('1 ч','1 h')],
+    [180, () => tr('3 ч','3 h')], [360, () => tr('6 ч','6 h')],
+    [720, () => tr('12 ч','12 h')], [1440, () => tr('24 ч','24 h')],
+    [10080, () => tr('7 дней','7 days')], [43200, () => tr('30 дней','30 days')]
   ]);
   const summaries = new Map();
+  const numberFormats = new Map();
   const day = {format:time => AWGClock.format(time,{day:'2-digit', month:'2-digit'})};
   const MAX_AGE = 720 * 60000;
   const GAP = 11000;
   const STALE = 18000;
   const $ = sel => document.querySelector(sel);
-  const number = new Intl.NumberFormat('ru-RU', {maximumFractionDigits:2});
-  const fine = new Intl.NumberFormat('ru-RU', {maximumFractionDigits:5});
   const clock = {format:time => AWGClock.format(time,{hour:'2-digit', minute:'2-digit',hourCycle:'h23'})};
   const precise = {format:time => AWGClock.format(time,{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'})};
   let history = [], now = 0, period = 720, loading = false, failed = false, generation = 0;
   let observer, selected = null, displayed = [], request, plotEnd = 0, stepMs = 6000, client = null;
 
+  function number(value, maximumFractionDigits = 2) {
+    const locale = window.AWGI18n?.locale() ?? 'ru-RU';
+    const key = `${locale}:${maximumFractionDigits}`;
+    if (!numberFormats.has(key)) numberFormats.set(key,new Intl.NumberFormat(locale,{maximumFractionDigits}));
+    return numberFormats.get(key).format(value);
+  }
   function rateText(value) {
     if (!Number.isFinite(value)) return '—';
-    if (value > 0 && value < 0.00001) return '< 0,00001 Мбит/с';
-    return (value < 0.1 ? fine : number).format(value) + ' Мбит/с';
+    const reading = value > 0 && value < 0.00001 ? '< ' + number(0.00001,5) : number(value,value < 0.1 ? 5 : 2);
+    return reading + ' ' + tr('Мбит/с','Mbps');
   }
   function chartStep(peak) {
     if (peak === 0) return 0.25;
@@ -91,8 +99,8 @@
   }
 
   function controls() {
-    return '<div class="chart-toolbar"><div class="periods" role="group" aria-label="Интервал графика">' +
-      Array.from(PERIODS, ([n,label]) => '<button type="button" data-period="'+n+'" aria-pressed="'+(period===n)+'">'+label+'</button>').join('') +
+    return `<div class="chart-toolbar"><div class="periods" role="group" aria-label="${tr('Интервал графика','Chart time range')}">` +
+      Array.from(PERIODS, ([n,label]) => '<button type="button" data-period="'+n+'" aria-pressed="'+(period===n)+'">'+label()+'</button>').join('') +
       '</div><span class="chart-local">'+AWGClock.label()+'</span></div>';
   }
   function mount() {
@@ -159,8 +167,8 @@
     tip.style.left=left+'%';
     tip.classList.toggle('left-of-marker',left>50);
     if (opening) window.AWGMotion?.enter(tip,5);
-    tip.textContent=precise.format(stamp)+'\n'+(missing ? 'Нет измерений' :
-      '↓ Приём: '+rateText(p.rx)+'\n↑ Передача: '+rateText(p.tx));
+    tip.textContent=precise.format(stamp)+'\n'+(missing ? tr('Нет измерений','No measurements') :
+      `${tr('↓ Приём:','↓ Receive:')} ${rateText(p.rx)}\n${tr('↑ Передача:','↑ Send:')} ${rateText(p.tx)}`);
   }
   // Retain peaks and troughs within each horizontal pixel, keeping real
   // timestamps. Never span a gap with a line or an area fill.
@@ -202,7 +210,9 @@
     const label = t => period>1440 ? day.format(t) : clock.format(t)+(period===1440?'<br>'+day.format(t):'');
     $('#chart-axis').innerHTML=ticks.map((t,i)=>'<time datetime="'+new Date(t).toISOString()+'" title="'+precise.format(t)+'" style="left:'+(100*i/divisions)+'%">'+label(t)+'</time>').join('');
     $('#chart-axis').classList.toggle('two-lines', period===1440);
-    $('.chart-local').textContent=long && summary?.stepMs ? 'Среднее за '+stepMs/60000+' мин · '+AWGClock.label() : AWGClock.label();
+    const zone = AWGClock.label();
+    const minutes = number(stepMs/60000);
+    $('.chart-local').textContent=long && summary?.stepMs ? `${tr(`Среднее за ${minutes} мин`,`Average over ${minutes} min`)} · ${zone}` : zone;
     $('#chart-vertical').setAttribute('d', ticks.map((_,i)=>'M'+(600*i/divisions)+' 0V200').join(' '));
     displayed = (long ? summary?.points || [] : history).filter(p=>p.time>=start && p.time<=end);
     const latest = displayed.at(-1);
@@ -211,16 +221,16 @@
     const peak = displayed.reduce((max,p)=>Math.max(max,p.rx,p.tx),0);
     const step = chartStep(peak);
     const ceiling = step * 4;
-    $('#chart-scale').innerHTML = [4,3,2,1,0].map(n=>'<span>'+fine.format(n*step)+'</span>').join('');
+    $('#chart-scale').innerHTML = [4,3,2,1,0].map(n=>'<span>'+number(n*step,5)+'</span>').join('');
     const empty = $('#chart-empty');
     empty.hidden = !!displayed.length;
-    empty.textContent = summary?.error || failed ? 'История временно недоступна' :
-      summary?.busy || loading ? 'Загружаем историю…' :
-      client ? 'За этот период измерений пока нет' : 'Собираем первые измерения…';
+    empty.textContent = summary?.error || failed ? tr('История временно недоступна','Traffic history is temporarily unavailable') :
+      summary?.busy || loading ? tr('Загружаем историю…','Loading traffic history…') :
+      client ? tr('За этот период измерений пока нет','No measurements in this time range') : tr('Собираем первые измерения…','Collecting the first samples…');
     const first = displayed[0];
-    $('#chart-note').textContent=failed || summary?.error ? 'Не удалось обновить историю' :
-      latest&&!live?'Нет свежих измерений':first && first.time-start>Math.max(60000,stepMs) ?
-      'Данные с '+(long?day.format(first.time)+' ':'')+clock.format(first.time):'';
+    $('#chart-note').textContent=failed || summary?.error ? tr('Не удалось обновить историю','Could not update traffic history') :
+      latest&&!live?tr('Нет свежих измерений','No recent measurements'):first && first.time-start>Math.max(60000,stepMs) ?
+      tr('Данные с ','Data from ')+(long?day.format(first.time)+' ':'')+clock.format(first.time):'';
     $('#traffic-rate').textContent=live?rateText(live.rx+live.tx):'—';
     const x=p=>((p.time-start)/span*600).toFixed(3);
     for(const key of ['rx','tx']) {

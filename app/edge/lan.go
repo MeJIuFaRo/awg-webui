@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/MeJIuFaRo/awg-webui/loglevel"
 )
 
 // Local names must never be submitted to ACME or appear on the public leaf.
@@ -33,7 +34,7 @@ func (l *lanSite) certificate(now time.Time) error {
 		return err
 	}
 	l.renew = cert.NotAfter.Add(-30 * 24 * time.Hour)
-	log.Printf("self-signed LAN active for %s, SHA256 %X", strings.Join(l.ips, ", "), sha256.Sum256(cert.Raw))
+	loglevel.Infof("self-signed LAN active for %s, SHA256 %X", strings.Join(l.ips, ", "), sha256.Sum256(cert.Raw))
 	return nil
 }
 
@@ -41,7 +42,7 @@ func (l *lanSite) certificate(now time.Time) error {
 // and HTTP routes. Only native TLS policies can match a no-SNI connection
 // by its direct peer. Do not rely on X-Forwarded-For for this decision.
 func (l lanSite) adapt(config string, internal []string) (string, error) {
-	config += fmt.Sprintf("\nhttps://%s {\n tls %s %s\n encode zstd gzip\n reverse_proxy web:8080\n}\n", strings.Join(l.ips, ", https://"), l.pem, l.pem)
+	config += fmt.Sprintf("\nhttps://%s {\n%s tls %s %s\n encode zstd gzip\n reverse_proxy web:8080\n}\n", strings.Join(l.ips, ", https://"), accessLog, l.pem, l.pem)
 	cmd := exec.Command("caddy", "adapt", "--adapter", "caddyfile", "--config", "-")
 	cmd.Stdin = strings.NewReader(config)
 	raw, err := cmd.Output()

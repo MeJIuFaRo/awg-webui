@@ -15,8 +15,15 @@ type webSession struct {
 }
 
 type accountContext struct{}
-type principal struct {
+
+// Only the signed-in user receives their own language preference.
+type sessionIdentity struct {
 	identity
+	Language string `json:"language,omitempty"`
+}
+
+type principal struct {
+	sessionIdentity
 	version [32]byte
 }
 
@@ -29,7 +36,7 @@ func currentAccount(r *http.Request) principal {
 // are restricted to administrators until explicitly granted here.
 func moderatorRoute(pattern string) bool {
 	switch pattern {
-	case "GET /api/v1/session", "POST /api/v1/logout", "PUT /api/v1/password",
+	case "GET /api/v1/session", "POST /api/v1/logout", "PUT /api/v1/password", "PUT /api/v1/language",
 		"GET /api/v1/status", "GET /api/v1/traffic", "GET /api/v1/warp",
 		"GET /api/v1/events", "GET /api/v1/time", "PUT /api/v1/time",
 		"GET /api/v1/speed/ping", "GET /api/v1/speed/download", "POST /api/v1/speed/upload",
@@ -90,7 +97,8 @@ func (s *webServer) authorize(api *http.ServeMux) http.Handler {
 			failure(w, 403, "Недостаточно прав")
 			return
 		}
-		ctx := context.WithValue(r.Context(), accountContext{}, principal{a.public(), session.version})
+		user := sessionIdentity{a.public(), b.Languages[a.ID]}
+		ctx := context.WithValue(r.Context(), accountContext{}, principal{user, session.version})
 		api.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
@@ -177,14 +185,15 @@ func (s *webServer) login(w http.ResponseWriter, r *http.Request) {
 	s.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: key, Path: "/", HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode, MaxAge: 28800})
 	respond(w, 200, struct {
-		identity
+		sessionIdentity
 		OK bool `json:"ok"`
-	}{a.public(), true})
+	}{sessionIdentity{a.public(), b.Languages[a.ID]}, true})
 }
 
 func (s *webServer) registerAccounts(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/login", s.login)
-	mux.HandleFunc("GET /api/v1/session", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, currentAccount(r).identity) })
+	mux.HandleFunc("GET /api/v1/session", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, currentAccount(r).sessionIdentity) })
+	mux.HandleFunc("PUT /api/v1/language", s.changeLanguage)
 	mux.HandleFunc("GET /api/v1/accounts", func(w http.ResponseWriter, r *http.Request) {
 		b, err := loadAccounts(s.authDir)
 		if err != nil {
@@ -198,13 +207,17 @@ func (s *webServer) registerAccounts(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/v1/password", s.changePassword)
 }
 
-// Re-read and re-authorize under the writer lock in case another administrator
-// reset the actor's password while the request body was still being read.
-func (s *webServer) editAccounts(w http.ResponseWriter, r *http.Request, fn func(*accountBook) bool) bool {
+func (s *webServer) editCredentials(w http.ResponseWriter, r *http.Request, fn func(*accountBook) bool) bool {
 	if !s.beginHash(w) {
 		return false
 	}
 	defer func() { <-s.loginGate }()
+	return s.editAccounts(w, r, fn)
+}
+
+// Re-read and re-authorize under the writer lock in case another administrator
+// reset the actor's password while the request body was still being read.
+func (s *webServer) editAccounts(w http.ResponseWriter, r *http.Request, fn func(*accountBook) bool) bool {
 	lock, err := lockAccounts(s.authDir)
 	if err != nil {
 		failure(w, 503, "Хранилище учётных записей недоступно")
@@ -251,7 +264,7 @@ func (s *webServer) createAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var created identity
-	if s.editAccounts(w, r, func(b *accountBook) bool {
+	if s.editCredentials(w, r, func(b *accountBook) bool {
 		if _, ok := b.find(v.Username); ok {
 			failure(w, 409, "Этот логин уже используется")
 			return false
@@ -292,7 +305,7 @@ func (s *webServer) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var previous [32]byte
-	if !s.editAccounts(w, r, func(b *accountBook) bool {
+	if !s.editCredentials(w, r, func(b *accountBook) bool {
 		a, ok := b.lookup(target)
 		if !ok {
 			failure(w, 404, "Учётная запись не найдена")

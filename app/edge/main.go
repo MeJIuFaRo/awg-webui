@@ -21,6 +21,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/MeJIuFaRo/awg-webui/loglevel"
 	"github.com/MeJIuFaRo/awg-webui/paneladdr"
 )
 
@@ -56,6 +57,7 @@ func newSite(data, host, config string) (site, error) {
 	}
 	s.managed = filepath.Join(data, "caddy", "certificates", issuer+"-directory", host, host)
 	s.pem = filepath.Join(data, "awg-webui", "fallback.pem")
+	config = strings.Replace(config, "\n tls {", "\n"+accessLog+" tls {", 1)
 	// Keep automation enabled even while a manually loaded certificate is selected.
 	s.normal = strings.Replace(config, "auto_https disable_redirects", "auto_https disable_redirects ignore_loaded_certs", 1) + "\n:443 {\n respond 404\n}\n"
 	s.backupConfig = strings.Replace(s.normal, "\n tls {", "\n tls "+s.pem+" "+s.pem+" {", 1)
@@ -147,7 +149,7 @@ func (m *monitor) check(now time.Time, probe func(time.Time) (*x509.Certificate,
 	m.recheck = false
 	if managed {
 		if m.fallback != nil || !m.retryACME.IsZero() {
-			log.Printf("ACME certificate active for %s", m.host)
+			loglevel.Infof("ACME certificate active for %s", m.host)
 		}
 		m.fallback = nil
 		m.retryACME = time.Time{}
@@ -167,7 +169,7 @@ func (m *monitor) check(now time.Time, probe func(time.Time) (*x509.Certificate,
 	}
 	if live != nil && live.Equal(cert) {
 		if m.fallback == nil {
-			log.Printf("self-signed fallback active for %s, SHA256 %X", m.host, sha256.Sum256(cert.Raw))
+			loglevel.Infof("self-signed fallback active for %s, SHA256 %X", m.host, sha256.Sum256(cert.Raw))
 		}
 		m.fallback = cert
 		if !now.Before(m.retryACME) && m.managedReady(now) {
@@ -201,6 +203,14 @@ func supervise(s site) error {
 	m := monitor{site: s, nextCheck: time.Now().Add(initialWait)}
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
+	logs := caddyLogs{output: os.Stderr, enabled: loglevel.Enabled}
+	// Keep diagnostic handshakes independent of the monitor and its ACME timers.
+	probe := s.probe
+	loglevel.Diagnostics(func() {
+		if report := logs.summary(probe); report != "" {
+			loglevel.Debugf("%s", report)
+		}
+	})
 	config := s.normal
 	for {
 		args := []string{"run", "--config", "-"}
@@ -210,12 +220,10 @@ func supervise(s site) error {
 		cmd := exec.Command("caddy", args...)
 		active := config
 		cmd.Stdin = strings.NewReader(config)
-		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
-		if err := cmd.Start(); err != nil {
+		done, err := logs.start(cmd)
+		if err != nil {
 			return err
 		}
-		done := make(chan error, 1)
-		go func() { done <- cmd.Wait() }()
 		config = ""
 		for config == "" {
 			select {
@@ -229,13 +237,13 @@ func supervise(s site) error {
 			case now := <-ticker.C:
 				next, err := m.check(now, s.probe)
 				if err != nil {
-					log.Printf("TLS fallback: %v", err)
+					log.Printf("WARNING TLS fallback: %v", err)
 					continue
 				}
 				config = next
 				if !s.lan.renew.IsZero() && !now.Before(s.lan.renew) {
 					if err := s.lan.certificate(now); err != nil {
-						log.Printf("LAN certificate: %v", err)
+						log.Printf("WARNING LAN certificate: %v", err)
 						s.lan.renew = now.Add(time.Hour)
 					} else if config == "" {
 						config = active
@@ -290,6 +298,7 @@ func run() error {
 		}
 		return errors.New("no usable managed or fallback TLS certificate")
 	}
+	loglevel.Start()
 	ips, err := paneladdr.Read()
 	if err != nil {
 		return err

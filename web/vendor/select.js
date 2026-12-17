@@ -2,6 +2,7 @@
 // options cascade down on staggered key-animation smear frames (パタパタ), and picking snaps shut with a smoke-ring clap (パチン!).
 (() => {
 function component(fx) {
+const tr = (typeof window === 'undefined' ? globalThis : window).AWGI18n?.tr ?? (ru => ru);
 const { Spring, later, at, esc, squashy, seamSlash, shards, puff, lines, ticks, ring, donut, sfx, hollow } = fx;
 
 class SakugaSelect extends fx.Base {
@@ -53,11 +54,10 @@ class SakugaSelect extends fx.Base {
   disconnectedCallback() { this.close(false); super.disconnectedCallback(); }
 
   render() {
-    // An explicit empty value is a real choice (inherit TZ from .env).
     const options = [...this.querySelectorAll('option')].filter(o => !o.disabled);
     const opts = this._opts = options.map(o => ({v:o.value,t:o.label}));
     this.initial = this.getAttribute('value') ?? options.find(o=>o.defaultSelected)?.value ?? '';
-    const ph = esc(this.getAttribute('placeholder') || 'Выберите значение');
+    const ph = esc(this.getAttribute('placeholder') || tr('Выберите значение','Choose a value'));
     return `<div class="sel">
       <button type="button" class="trig" part="trigger" aria-controls="choices" aria-haspopup="listbox" aria-expanded="false">
         <span class="lbl">${ph}</span>
@@ -110,7 +110,7 @@ class SakugaSelect extends fx.Base {
   syncUI() {
     if (!this.opts) return;
     const found = this._opts.find(o => o.v===this.value);
-    const ph = this.getAttribute('placeholder') || 'Выберите значение';
+    const ph = this.getAttribute('placeholder') || tr('Выберите значение','Choose a value');
     const required = this.hasAttribute('required');
     const invalid = required && (!found || !this.value);
     this.lbl.textContent = found?.t ?? ph;

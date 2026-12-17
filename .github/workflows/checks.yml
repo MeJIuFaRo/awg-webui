@@ -22,7 +22,7 @@ jobs:
           for dir in app dns; do
             (cd "$dir" && go mod verify && go vet ./... && go test -count=1 ./...)
           done
-          test -z "$(gofmt -l app/*.go app/edge/*.go app/paneladdr/*.go app/portbind/*.go deploy/host_port_linux.go dns/*.go)"
+          test -z "$(gofmt -l app/*.go app/edge/*.go app/loglevel/*.go app/paneladdr/*.go app/portbind/*.go deploy/*_linux.go dns/*.go)"
           for f in scripts/*.sh; do
             if head -1 "$f" | grep -q bash; then bash -n "$f"; else sh -n "$f"; fi
           done

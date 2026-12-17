@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/MeJIuFaRo/awg-webui/loglevel"
 	"github.com/MeJIuFaRo/awg-webui/paneladdr"
 	"github.com/MeJIuFaRo/awg-webui/portbind"
 	"golang.org/x/crypto/argon2"
@@ -171,11 +172,13 @@ func run() error {
 	}
 	switch strings.Join(os.Args[1:], " ") {
 	case "agent":
+		loglevel.Start()
 		if err := initializeAgent(); err != nil {
 			return err
 		}
 		return runVPN()
 	case "web":
+		loglevel.Start()
 		return webMain()
 	case "events":
 		return eventsMain()

@@ -3,8 +3,10 @@
 !app/go.sum
 !app/*.go
 !app/portbind/*.go
+!app/loglevel/*.go
 !app/paneladdr/*.go
 !deploy/host_port_linux.go
+!deploy/awg_log_linux.go
 !app/edge/*.go
 !web/
 !web/**

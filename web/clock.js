@@ -2,6 +2,8 @@
 // the panel's NTP correction once, at the display boundary.
 (() => {
   'use strict';
+  const tr = window.AWGI18n?.tr ?? (ru => ru);
+  const locale = () => window.AWGI18n?.locale() ?? 'ru-RU';
   let zone, defaultZone, offset, base, started;
   const formats = new Map();
 
@@ -16,7 +18,7 @@
   function apply(status) {
     if (!status || !Number.isFinite(status.nowMs) || !Number.isFinite(status.offsetMs)) return;
     if (status.timeZone !== zone) {
-      try { new Intl.DateTimeFormat('ru-RU', {timeZone:status.timeZone}); }
+      try { new Intl.DateTimeFormat(locale(), {timeZone:status.timeZone}); }
       catch { return; }
       zone = status.timeZone;
       formats.clear();
@@ -29,9 +31,10 @@
 
   function format(date, options) {
     const ms = Number(date);
-    if (!Number.isFinite(ms)) return 'Нет данных';
-    const key = JSON.stringify(options);
-    if (!formats.has(key)) formats.set(key,new Intl.DateTimeFormat('ru-RU',{...options,timeZone:zone}));
+    if (!Number.isFinite(ms)) return tr('Нет данных','No data');
+    const language = locale();
+    const key = JSON.stringify([language,options]);
+    if (!formats.has(key)) formats.set(key,new Intl.DateTimeFormat(language,{hourCycle:'h23',...options,timeZone:zone}));
     return formats.get(key).format(ms+offset);
   }
 

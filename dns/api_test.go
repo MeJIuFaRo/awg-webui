@@ -44,6 +44,9 @@ func TestControlAndPersistence(t *testing.T) {
 	s := testService(t, dir)
 	h := s.control()
 	request(t, h, "GET", "/health", "", 200)
+	if body := request(t, h, "GET", "/counters", "", 200); strings.TrimSpace(body) != `{"blocked":0,"queries":0}` {
+		t.Fatal("expected only numeric diagnostic counters")
+	}
 	request(t, h, "PATCH", apiRoot, `{"enabled":true,"updateTime":"03:09"}`, 200)
 	request(t, h, "PATCH", apiRoot, `{"enabled":false,"updateTime":"25:00"}`, 400)
 	first := request(t, h, "POST", apiRoot+"/lists", `{"name":"first","text":"block.example"}`, 200)

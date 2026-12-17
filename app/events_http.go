@@ -11,7 +11,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
+
+	"github.com/MeJIuFaRo/awg-webui/loglevel"
 )
 
 const eventSocket = "/run/events/api.sock"
@@ -49,6 +52,21 @@ func (j *journal) clockStatus(id string) object {
 	return result
 }
 
+// Publish only level names. No service needs access to the private journal,
+// users' time zones, NTP settings or any other service's control socket.
+func (j *journal) publishLevels() error {
+	if j.levelFile == "" {
+		return nil
+	}
+	data, err := json.Marshal(struct {
+		Levels []string `json:"levels"`
+	}{j.config.Logging.Levels})
+	if err != nil {
+		return err
+	}
+	return atomicWrite(j.levelFile, data, 0644)
+}
+
 func (j *journal) loggingHandler(w http.ResponseWriter, r *http.Request) {
 	var options loggingSettings
 	if r.Method == "PUT" && !decode(w, r, &options) {
@@ -61,10 +79,18 @@ func (j *journal) loggingHandler(w http.ResponseWriter, r *http.Request) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	if r.Method == "PUT" {
-		cfg := j.config
+		previous := j.config
+		cfg := previous
 		cfg.Logging = options
 		if err := j.saveLocked(cfg); err != nil {
 			failure(w, 500, "Не удалось сохранить настройки журнала")
+			return
+		}
+		if err := j.publishLevels(); err != nil {
+			if rollbackErr := j.saveLocked(previous); rollbackErr != nil {
+				log.Print("ERROR logging policy rollback failed")
+			}
+			failure(w, 500, "Не удалось применить уровни логирования")
 			return
 		}
 	}
@@ -191,6 +217,22 @@ func eventsMain() error {
 	if err != nil {
 		return err
 	}
+	j.levelFile = loglevel.File
+	if err := j.publishLevels(); errors.Is(err, syscall.EROFS) {
+		// v0.6.0 Compose has a read-only root and no shared logging mount.
+		// Keep the journal and UDP socket service available during an image-only update.
+		j.levelFile = ""
+		log.Print("WARNING Update docker-compose.yaml to enable live logging levels")
+	} else if err != nil {
+		return err
+	}
+	loglevel.Start()
+	loglevel.Diagnostics(func() {
+		j.mu.Lock()
+		received, stored, files, size := j.received, j.stored, len(j.files), j.size
+		j.mu.Unlock()
+		loglevel.Debugf("Journal since start: received=%d stored=%d files=%d current_bytes=%d", received, stored, files, size)
+	})
 	packets, err := net.ListenPacket("udp4", net.JoinHostPort("127.0.0.1", env("EVENTS_PORT", "15514")))
 	if err != nil {
 		return err

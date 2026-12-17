@@ -2,16 +2,29 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
+	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/MeJIuFaRo/awg-webui/loglevel"
 )
 
 const dnsUser = 10002
+
+func awgProcess(port int) *exec.Cmd {
+	cmd := exec.Command("amneziawg-go", "-f", "awg0")
+	// Only the aggregate logger writes to fd 3. Keep arbitrary daemon
+	// stdout/stderr disconnected. The UDP sockets arrive later via SCM_RIGHTS.
+	cmd.ExtraFiles = []*os.File{os.Stderr}
+	cmd.Env = append(os.Environ(), "AWG_LOG_FD=3", "AWG_INITIAL_PORT="+strconv.Itoa(port))
+	return cmd
+}
 
 // Keep the filter on the tunnel's network stack: it must see the client IP
 // before NAT. The separate Unbound container remains its upstream.
@@ -46,6 +59,25 @@ func dnsReady(parent context.Context) bool {
 	return res.StatusCode == http.StatusOK
 }
 
+func reportDNS() {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://dns/counters", nil)
+	if err != nil {
+		return
+	}
+	resp, err := dnsClient.Do(req)
+	if err != nil {
+		loglevel.Debugf("DNS filter counters unavailable")
+		return
+	}
+	defer resp.Body.Close()
+	var stats struct{ Queries, Blocked uint64 }
+	if resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&stats) == nil {
+		loglevel.Debugf("DNS filter queries=%d blocked=%d", stats.Queries, stats.Blocked)
+	}
+}
+
 func runVPN() error {
 	// The panel has group access to the DNS socket only. DNS runs without
 	// supplementary groups or access to the private keys and control API.
@@ -58,6 +90,7 @@ func runVPN() error {
 	if err := dns.Start(); err != nil {
 		return fmt.Errorf("start DNS: %w", err)
 	}
+	loglevel.Diagnostics(reportDNS)
 	stopped := make(chan error, 1)
 	go func() { stopped <- dns.Wait() }()
 	agent := make(chan error, 1)

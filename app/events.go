@@ -69,6 +69,9 @@ type journal struct {
 	started      time.Time
 	size, lastID int64
 	readers      chan struct{}
+	levelFile    string
+	received     uint64
+	stored       uint64
 }
 
 func (j *journal) effective(c clockSettings) clockSettings {
@@ -156,6 +159,7 @@ func (j *journal) write(e eventRecord, now time.Time) error {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	policy := j.config.Logging
+	j.received++
 	if !slices.Contains(policy.Levels, e.Level) {
 		return nil
 	}
@@ -195,6 +199,9 @@ func (j *journal) write(e eventRecord, now time.Time) error {
 	j.lastID = e.ID
 	n, err := f.Write(raw)
 	j.size += int64(n)
+	if err == nil {
+		j.stored++
+	}
 	return errors.Join(err, f.Close(), j.trim())
 }
 

@@ -71,6 +71,7 @@ services:
       GOMEMLIMIT: 96MiB
     volumes:
       - events:/events
+      - logging:/run/awg-logging
       - traffic:/traffic
       - eventrun:/run/events
       - metrics:/run/metrics:ro
@@ -93,6 +94,76 @@ services:
     depends_on:
       events: {condition: service_healthy}
     container_name: amnezia-dns
+    # Retain upstream setup and PID 1. Restrict control to the private Unix
+    # socket inside the chroot. Never send raw DNS trace lines to Docker.
+    command:
+      - /bin/bash
+      - -ec
+      - |
+        conf=/opt/unbound/etc/unbound/unbound.conf
+        sock=/opt/unbound/etc/unbound/var/awg-log.sock
+        ctl=/opt/unbound/sbin/unbound-control
+        policy=/run/awg-logging/levels.json
+        grep -q '^exec /opt/unbound/sbin/unbound -d -c ' /unbound.sh
+        sed 's|^exec /opt/unbound/sbin/unbound -d -c .*|exit 0|' /unbound.sh | /bin/bash
+        sed -i '/^    control-enable: no/c\    control-enable: yes\n    control-use-cert: no\n    control-interface: /opt/unbound/etc/unbound/var/awg-log.sock' "$$conf"
+        grep -q "^    control-interface: $$sock" "$$conf"
+        /opt/unbound/sbin/unbound-checkconf "$$conf" >/dev/null
+        read_levels() {
+          levels='"WARNING","ERROR"'
+          if [[ -r "$$policy" ]]; then levels=$$(<"$$policy"); fi
+        }
+        watch_levels() {
+          local active=-1 next=0 n
+          while sleep 1; do
+            [[ -S "$$sock" ]] || continue
+            read_levels
+            n=0
+            if [[ "$$levels" == *'"DEBUG"'* ]]; then n=2
+            elif [[ "$$levels" == *'"INFO"'* ]]; then n=1; fi
+            if [[ "$$n" != "$$active" ]]; then
+              if ! timeout 3 "$$ctl" -q -c "$$conf" verbosity "$$n" 2>/dev/null; then
+                if [[ "$$active" != -2 ]]; then echo "ERROR Unbound verbosity update failed" >&2; fi
+                active=-2
+                continue
+              fi
+              active=$$n
+              next=0
+              if [[ "$$levels" == *'"INFO"'* ]]; then echo "INFO Unbound verbosity=$$n" >&2; fi
+            fi
+            if (( n == 2 && SECONDS >= next )); then
+              next=$$((SECONDS+30))
+              timeout 3 "$$ctl" -c "$$conf" stats_noreset 2>/dev/null | awk -F= '
+                /^total[.]num[.](queries|cachehits|cachemiss|recursivereplies)=/ && $$2 ~ /^[0-9]+$$/ { a[$$1]=$$2 }
+                END { if ("total.num.queries" in a)
+                  printf "DEBUG Unbound queries=%d hits=%d misses=%d replies=%d\n", a["total.num.queries"], a["total.num.cachehits"], a["total.num.cachemiss"], a["total.num.recursivereplies"]
+                }' >&2
+            fi
+          done
+        }
+        watch_levels &
+        exec /opt/unbound/sbin/unbound -dd -c "$$conf" 2> >(
+          while IFS= read -r line; do
+            case "$$line" in
+              *" fatal error: "*|*" error: "*) level=ERROR ;;
+              *" warning: "*) level=WARNING ;;
+              *) continue ;;
+            esac
+            read_levels
+            if [[ "$$levels" == *"$$level"* ]]; then
+              case "$$line" in
+                *"bind "*) cause="socket bind" ;;
+                *"certificate"*|*"ssl"*|*"TLS"*) cause=TLS ;;
+                *"permission denied"*|*"Permission denied"*) cause=permissions ;;
+                *"trust anchor"*) cause=DNSSEC ;;
+                *) cause=resolver ;;
+              esac
+              echo "$$level Unbound: $$cause" >&2
+            fi
+          done
+        )
+    volumes:
+      - logging:/run/awg-logging:ro
     networks:
       vpn:
         ipv4_address: "${AWG_DNS:-172.29.172.254}"
@@ -115,6 +186,7 @@ services:
       net.ipv6.conf.all.disable_ipv6: "0"
     volumes:
       - warp-control:/run/gateway
+      - logging:/run/awg-logging:ro
       - wgcf-state:/var/lib/awg-warp
       - masque-account:/var/lib/cloudflare-warp
       - masque-cache:/var/cache/awg-warp
@@ -159,6 +231,7 @@ services:
     tmpfs: [/tmp, /run]
     volumes:
       - identity:/secret
+      - logging:/run/awg-logging:ro
       - state:/state
       - proxy:/proxy
       - dnsdata:/dnsdata
@@ -186,6 +259,8 @@ services:
       awg: {condition: service_healthy}
     networks: [admin]
     environment:
+      AWG_UI_LANG: "${lang:-EN}"
+      AWG_COMPOSE_PROJECT: "${COMPOSE_PROJECT_NAME:-awg-webui}"
       WEB_USERNAME: "${WEB_USERNAME:-admin}"
       WEB_PASSWORD: "${WEB_PASSWORD:-}"
       GOMEMLIMIT: 72MiB
@@ -195,6 +270,7 @@ services:
     group_add: ["10002"]
     volumes:
       - auth:/auth
+      - logging:/run/awg-logging:ro
       - auth-key:/auth-key
       - restore:/restore
       - agentrun:/run/agent:ro
@@ -226,6 +302,7 @@ services:
       - "443:443/tcp"
     volumes:
       - proxy:/proxy:ro
+      - logging:/run/awg-logging:ro
       - certificates:/data
       - caddy_config:/config
       - panel_addresses:/panel:ro
@@ -250,6 +327,7 @@ networks:
 
 volumes:
   events:
+  logging:
   eventrun:
   traffic:
   metrics:

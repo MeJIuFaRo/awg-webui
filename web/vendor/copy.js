@@ -2,6 +2,7 @@
 (() => {
 function component(fx) {
 const { Spring, add, at, impactFlash, yutaponCubes, shards } = fx;
+const tr = (typeof window === 'undefined' ? globalThis : window).AWGI18n?.tr ?? (ru => ru);
 const spareLayers = [];
 const beats = [[.095, 'flash'], [.240, 'scatter'], [.580, 'sparkle']];
 
@@ -73,7 +74,7 @@ class SakugaCopy extends fx.Base {
 
   render() {
     return `<div class="wrap">
-      <textarea class="field" part="field" readonly aria-label="Конфигурация" placeholder="Нет данных" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+      <textarea class="field" part="field" readonly aria-label="${tr('Конфигурация','Configuration')}" placeholder="${tr('Нет данных','No data')}" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
       <div class="actions">
         <span class="status" part="status" role="status" aria-atomic="true"></span>
         <button class="btn" part="button" type="button" disabled>
@@ -82,7 +83,7 @@ class SakugaCopy extends fx.Base {
             <svg class="chk" viewBox="0 0 20 20"><path d="M3.5 10.5l4.2 4.2L16.5 5.5"/></svg>
             <svg class="brackets" viewBox="0 0 52 52"><path d="M12 4H4v8M40 4h8v8M4 40v8h8M48 40v8h-8"/></svg>
           </span>
-          Копировать
+          ${tr('Копировать','Copy')}
         </button>
       </div>
     </div>`;
@@ -108,7 +109,7 @@ class SakugaCopy extends fx.Base {
   }
 
   attributeChangedCallback() {
-    this.btn?.setAttribute('aria-label', this.getAttribute('label') || 'Копировать конфигурацию');
+    this.btn?.setAttribute('aria-label', this.getAttribute('label') || tr('Копировать конфигурацию','Copy configuration'));
   }
 
   disconnectedCallback() {
@@ -138,12 +139,12 @@ class SakugaCopy extends fx.Base {
     if (!this.isConnected || request !== this.#request) return;
     this.#copying = false;
     if (copied || this.copySelection()) {
-      this.status.textContent = 'Скопировано';
+      this.status.textContent = tr('Скопировано','Copied');
       this.btn.classList.add('copied');
       this.feedbackUntil = fx.now + 2.4;
       if (!fx.calm) this.animateCopy();
     } else {
-      this.status.textContent = 'Не удалось скопировать';
+      this.status.textContent = tr('Не удалось скопировать','Could not copy');
       this.status.classList.add('error');
     }
   }

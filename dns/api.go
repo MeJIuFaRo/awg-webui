@@ -99,6 +99,13 @@ func (s *service) control() http.Handler {
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) {
 		respond(w, http.StatusOK, map[string]bool{"ok": true})
 	})
+	// Local diagnostic counters only. Do not copy lists, names or client IPs
+	// into the logging process.
+	mux.HandleFunc("GET /counters", func(w http.ResponseWriter, _ *http.Request) {
+		stats := s.stats.Load()
+		blocked := stats.blocked.Load()
+		respond(w, http.StatusOK, map[string]uint64{"queries": stats.queries.Load(), "blocked": blocked})
+	})
 	mux.HandleFunc("GET "+apiRoot, func(w http.ResponseWriter, _ *http.Request) {
 		s.status(w)
 	})

@@ -1,6 +1,7 @@
 /* Keep native values, constraints and form events behind the Sakuga picker. */
 (() => {
   'use strict';
+  const tr = window.AWGI18n?.tr ?? (ru => ru);
 
   function bindChoice(select) {
     const host = document.createElement('sakuga-accordion');
@@ -84,7 +85,7 @@
       const value = select.selectedOptions[0]?.label || '';
       host.setAttribute('heading', value);
       title.textContent = value;
-      hdr.setAttribute('aria-label', [name, value, select.required && 'Обязательное поле'].filter(Boolean).join('. '));
+      hdr.setAttribute('aria-label', [name, value, select.required && tr('Обязательное поле','Required field')].filter(Boolean).join('. '));
       for (const row of rows) {
         row.part.toggle('selected', row.value === select.value);
         row.setAttribute('aria-selected', String(row.value === select.value));

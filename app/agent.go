@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/MeJIuFaRo/awg-webui/loglevel"
 	"github.com/MeJIuFaRo/awg-webui/portbind"
 )
 
@@ -69,7 +70,8 @@ func syncPeers(c config, key string, list []peer) error {
 			expect[p.Public] = true
 		}
 	}
-	for _, pub := range strings.Fields(active) {
+	applied := strings.Fields(active)
+	for _, pub := range applied {
 		if !expect[pub] {
 			return errors.New("unexpected peer in kernel")
 		}
@@ -78,6 +80,7 @@ func syncPeers(c config, key string, list []peer) error {
 	if len(expect) != 0 {
 		return errors.New("missing peer after apply")
 	}
+	loglevel.Debugf("AWG configuration verified, enabled peers=%d", len(applied))
 	return nil
 }
 func iptables(table, chain string, rules ...string) error {
@@ -286,15 +289,15 @@ func (a *agent) mutate(old, next []peer, p peer, remove bool) error {
 			if err := a.warp.apply(old); err != nil {
 				a.warp.Error = "Повторяем применение политики WARP"
 				a.warp.initialized = false
-				log.Print("WARP policy rollback pending")
+				log.Print("WARNING WARP policy rollback pending")
 			}
 			if x := exempt(old); x != nil {
-				log.Print("DNS rollback pending")
+				log.Print("WARNING DNS rollback pending")
 				go stopForRecovery()
 			}
 		}
 		if x := syncPeers(a.c, a.keys["private"], old); x != nil {
-			log.Print("AWG rollback pending")
+			log.Print("WARNING AWG rollback pending")
 			go stopForRecovery()
 		}
 	} else if remove || !p.Enabled {
@@ -303,10 +306,10 @@ func (a *agent) mutate(old, next []peer, p peer, remove bool) error {
 		if err := a.warp.apply(next); err != nil {
 			a.warp.Error = "Повторяем очистку политики WARP"
 			a.warp.initialized = false
-			log.Print("WARP sync deferred after revocation")
+			log.Print("WARNING WARP sync deferred after revocation")
 		}
 		if err := exempt(next); err != nil {
-			log.Print("DNS sync deferred after revocation")
+			log.Print("WARNING DNS sync deferred after revocation")
 		}
 	}
 	return e
@@ -332,6 +335,7 @@ func (a *agent) handle(w http.ResponseWriter, r *http.Request) {
 		respond(w, 200, object{"ok": true})
 		select {
 		case a.restart <- struct{}{}:
+			loglevel.Infof("AWG device restart requested")
 		default:
 		}
 		return
@@ -358,6 +362,7 @@ func (a *agent) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == "DELETE" {
 		if e := a.mutate(list, append(append([]peer{}, list[:i]...), list[i+1:]...), p, true); e != nil {
+			log.Print("ERROR AWG failed to revoke peer access")
 			failure(w, 503, "Не удалось отозвать доступ")
 			return
 		}
@@ -411,12 +416,13 @@ func (a *agent) handle(w http.ResponseWriter, r *http.Request) {
 			next[i] = p
 		}
 		if e := a.mutate(list, next, p, false); e != nil {
-			log.Print("apply: ", e)
+			log.Print("ERROR AWG failed to apply peer changes")
 			failure(w, 503, "Не удалось применить изменения")
 			return
 		}
 	}
-	log.Printf("peer operation %s %s", r.Method, p.ID)
+	// The matched pattern names the operation without including a peer ID.
+	loglevel.Infof("AWG peer operation %s", r.Pattern)
 	respond(w, 200, p)
 }
 func agentMain() error {
@@ -516,8 +522,7 @@ func (a *agent) serveDevice() error {
 			return fmt.Errorf("cannot reserve UDP port %d: %w", c.Port, err)
 		}
 	}
-	proc := exec.Command("amneziawg-go", "-f", "awg0")
-	proc.Env = append(os.Environ(), "LOG_LEVEL=error", "AWG_INITIAL_PORT="+strconv.Itoa(c.Port))
+	proc := awgProcess(c.Port)
 	if err := proc.Start(); err != nil {
 		return err
 	}
@@ -541,7 +546,7 @@ func (a *agent) serveDevice() error {
 		return e
 	}
 	if e = a.refreshWarp(peers); e != nil {
-		log.Print("WARP policy initialization failed, retrying")
+		log.Print("ERROR WARP policy initialization failed, retrying")
 	}
 	monitorCtx, cancelMonitor := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
@@ -580,7 +585,7 @@ func (a *agent) serveDevice() error {
 	}
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	go func() { done <- server.Serve(l) }()
-	log.Printf("AWG agent ready on UDP port %d", c.Port)
+	loglevel.Infof("AWG agent ready on UDP port %d", c.Port)
 	select {
 	case err := <-done:
 		return fmt.Errorf("agent stopped: %v", err)
