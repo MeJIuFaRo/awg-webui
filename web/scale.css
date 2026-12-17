@@ -1,9 +1,9 @@
 /* Leave room above the track for Sakuga's moving value bubble. */
 .topbar{height:auto;min-height:88px}
-.topbar-title,.topbar-actions>.icon-button,#scale-reset{flex:none}
+.topbar-title,.topbar-actions>.icon-button{flex:none}
 .scale-controls{
-  display:flex;align-items:center;gap:14px;
-  width:clamp(194px,23cqi,248px);min-width:0;padding-left:14px
+  display:flex;align-items:center;
+  width:clamp(194px,23cqi,248px);min-width:0;padding-inline:14px
 }
 #scale-slider{
   flex:1;min-width:0;margin:34px 0 0;touch-action:pan-y;
@@ -16,7 +16,7 @@
   width:2px;height:5px;border-radius:1px;background:var(--muted);pointer-events:none
 }
 
-/* At high zoom on a phone, keep the full track and reset on their own row. */
+/* At high zoom on a phone, keep the full track on its own row. */
 @container awg-ui (max-width:360px){
   .topbar{
     display:grid;grid-template-columns:minmax(0,1fr) repeat(3,auto);

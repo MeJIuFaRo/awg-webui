@@ -4,7 +4,8 @@
 (() => {
 function component(fx) {
 const { Spring, clamp, lerp, later, at, liquidBurst } = fx;
-const hint = 'Потяните вниз для обновления';
+const tr = (typeof window === 'undefined' ? globalThis : window).AWGI18n?.tr ?? (ru => ru);
+const hint = () => tr('Потяните вниз для обновления','Pull down to refresh');
 
 class SakugaPullRefresh extends fx.Base {
   static css = `
@@ -38,9 +39,9 @@ class SakugaPullRefresh extends fx.Base {
       </svg>
       <div class="topbar" part="bar"><slot name="toolbar"></slot></div>
       <div class="list" part="list">
-        <button class="handle" type="button" aria-label="Обновить список клиентов">
+        <button class="handle" type="button" aria-label="${tr('Обновить список клиентов','Refresh the client list')}">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v12m-5-5 5 5 5-5"/></svg>
-          <span role="status">${hint}</span>
+          <span role="status">${hint()}</span>
         </button>
         <slot></slot>
       </div>
@@ -131,7 +132,9 @@ class SakugaPullRefresh extends fx.Base {
     this.drag.ready = dy >= 56;
     this.snapped = false;
     this.pull.to = fx.calm ? 0 : dy < 56 ? dy : 56 + (dy - 56) * .18;
-    this.hintEl.textContent = this.drag.ready ? 'Отпустите для обновления' : 'Потяните ещё немного';
+    this.hintEl.textContent = this.drag.ready
+      ? tr('Отпустите для обновления','Release to refresh')
+      : tr('Потяните ещё немного','Pull a little further');
     return true;
   }
 
@@ -141,7 +144,7 @@ class SakugaPullRefresh extends fx.Base {
     if (!drag?.moved) return;
     this.pull.to = 0;
     if (!cancelled && drag.ready) this.refresh();
-    else this.hintEl.textContent = hint;
+    else this.hintEl.textContent = hint();
   }
 
   refresh() {
@@ -149,7 +152,7 @@ class SakugaPullRefresh extends fx.Base {
     this.busy = this.snapped = true;
     this.turn++;
     this.handle.setAttribute('aria-disabled','true');
-    this.hintEl.textContent = 'Обновление…';
+    this.hintEl.textContent = tr('Обновление…','Refreshing…');
     this.emit('refresh');
     if (fx.calm) return;
     this.recoil.x = 11;
@@ -161,10 +164,10 @@ class SakugaPullRefresh extends fx.Base {
   complete(ok) {
     this.busy = false;
     this.handle.removeAttribute('aria-disabled');
-    this.hintEl.textContent = ok ? 'Список обновлён' : 'Ошибка. Повторить';
+    this.hintEl.textContent = ok ? tr('Список обновлён','List refreshed') : tr('Ошибка. Повторить','Refresh failed. Try again');
     const turn = this.turn;
     later(1600, () => {
-      if (turn === this.turn && !this.drag) this.hintEl.textContent = hint;
+      if (turn === this.turn && !this.drag) this.hintEl.textContent = hint();
     });
   }
 

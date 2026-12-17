@@ -22,6 +22,7 @@ type accountHTTPIdentity struct {
 	ID       string `json:"id"`
 	Username string `json:"username"`
 	Role     string `json:"role"`
+	Language string `json:"language,omitempty"`
 }
 
 type accountHTTPClient struct {

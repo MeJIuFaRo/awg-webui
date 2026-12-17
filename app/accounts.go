@@ -63,6 +63,9 @@ func newCredential(name, password string) credential {
 type accountBook struct {
 	credential
 	Accounts []account `json:",omitempty"`
+	// Local preferences are keyed by stable ID and excluded from account.version().
+	// An absent entry follows the panel default on each sign-in.
+	Languages map[string]string `json:",omitempty"`
 	// Remember the last applied WEB_PASSWORD verifier so a restart with an
 	// unchanged environment cannot undo a password change made in the UI.
 	Configured *credential `json:",omitempty"`

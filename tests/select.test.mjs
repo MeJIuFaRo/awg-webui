@@ -39,14 +39,14 @@ function choice(options,required=false) {
   return el;
 }
 
-test('inherit TZ is a selectable empty string, while a role must be chosen',()=>{
-  const zone=choice([{value:'',label:'Из .env',defaultSelected:true},{value:'UTC',label:'UTC'}]);
-  assert.equal(zone.sent,'');
-  assert.equal(zone.lbl.textContent,'Из .env');
+test('the effective time zone is preselected, while a role must be chosen',()=>{
+  const zone=choice([{value:'Europe/Moscow',label:'Europe/Moscow',defaultSelected:true},{value:'UTC',label:'UTC'}]);
+  assert.equal(zone.sent,'Europe/Moscow');
+  assert.equal(zone.lbl.textContent,'Europe/Moscow');
   zone.value='UTC';
   assert.equal(zone.sent,'UTC');
   zone.formResetCallback();
-  assert.equal(zone.sent,'');
+  assert.equal(zone.sent,'Europe/Moscow');
   const role=choice([{value:'administrator',label:'Администратор'},{value:'moderator',label:'Модератор'}],true);
   assert.equal(role.sent,null);
   assert.ok(role.missing);

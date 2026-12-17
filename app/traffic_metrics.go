@@ -53,7 +53,7 @@ func serveMetrics(a *agent) (io.Closer, error) {
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 3 * time.Second, WriteTimeout: 4 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 8192}
 	go func() {
 		if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
-			log.Printf("metrics listener: %v", err)
+			log.Print("ERROR AWG traffic metrics listener stopped unexpectedly")
 		}
 	}()
 	return server, nil

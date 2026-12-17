@@ -2,6 +2,7 @@
 (() => {
 function component(fx) {
 const { Spring, clamp, at, esc, mechaExhaust, yutaponCubes, puff, windRibbon } = fx;
+const tr = (typeof window === 'undefined' ? globalThis : window).AWGI18n?.tr ?? (ru => ru);
 class SakugaSortable extends fx.Base {
   static css = `
     :host{display:block;width:100%;--sk-ink:var(--ink);--sk-card:var(--surface);--sk-soft:var(--purple-soft);--sk-acc:var(--purple)}
@@ -23,10 +24,16 @@ class SakugaSortable extends fx.Base {
     if(!this.list)return;this.list.querySelectorAll('.item').forEach(n=>n.remove());
     this.rowEls=this.entries.map((entry,i)=>{
       const el=document.createElement('div');el.className='item';el.dataset.i=String(i);el.setAttribute('role','listitem');
-      const actions=[['up','↑','Переместить выше'],['down','↓','Переместить ниже'],['toggle',entry.enabled?'●':'○',entry.enabled?'Отключить':'Включить']];
-      if(entry.refresh)actions.push(['refresh','↻','Обновить']);
-      actions.push(['edit','✎','Редактировать'],['delete','×','Удалить']);
-      el.innerHTML=`<button type="button" class="handle" aria-label="Переместить ${esc(entry.name)}. Стрелки вверх и вниз меняют порядок">⠿</button><div class="content"><strong title="${esc(entry.name)}">${esc(entry.name)}</strong><small class="${entry.error?'error':''}" title="${esc(entry.details||'')}">${esc(entry.details||'')}</small></div><div class="actions">${actions.map(([key,icon,label])=>`<button type="button" data-action="${key}" class="${key==='toggle'&&entry.enabled?'enabled':''}" title="${label}" aria-label="${label}: ${esc(entry.name)}">${icon}</button>`).join('')}</div>`;
+      const name = entry.name ?? '';
+      const move = tr(`Переместить ${name}. Стрелки вверх и вниз меняют порядок`,`Move ${name}. Use the Up and Down arrow keys to reorder`);
+      const actions=[
+        ['up','↑',tr('Переместить выше','Move up')],
+        ['down','↓',tr('Переместить ниже','Move down')],
+        ['toggle',entry.enabled?'●':'○',entry.enabled ? tr('Отключить','Disable') : tr('Включить','Enable')]
+      ];
+      if(entry.refresh)actions.push(['refresh','↻',tr('Обновить','Refresh')]);
+      actions.push(['edit','✎',tr('Редактировать','Edit')],['delete','×',tr('Удалить','Delete')]);
+      el.innerHTML=`<button type="button" class="handle" aria-label="${esc(move)}">⠿</button><div class="content"><strong title="${esc(name)}">${esc(name)}</strong><small class="${entry.error?'error':''}" title="${esc(entry.details||'')}">${esc(entry.details||'')}</small></div><div class="actions">${actions.map(([key,icon,label])=>`<button type="button" data-action="${key}" class="${key==='toggle'&&entry.enabled?'enabled':''}" title="${esc(label)}" aria-label="${esc(`${label}: ${name}`)}">${icon}</button>`).join('')}</div>`;
       this.bindRow(el);this.list.append(el);return el;
     });
     this.rx=this.rowEls.map(()=>new Spring(0,440,22));this.ry=this.rowEls.map(()=>new Spring(0,420,22));this.rot=this.rowEls.map(()=>new Spring(0,360,17));this.sy=this.rowEls.map(()=>new Spring(1,500,16));

@@ -18,6 +18,92 @@ SOURCE = "172.29.172.2"
 REQUEST = {"accept": True, "source": SOURCE}
 
 
+class LoggingTests(unittest.TestCase):
+    def setUp(self):
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        self.path = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "levels.json"
+        self.logger = gw.GatewayLog(self.path)
+        stack.enter_context(patch.object(gw, "LOG", self.logger))
+        self.clock = stack.enter_context(patch.object(gw.time, "monotonic", return_value=1))
+        self.output = stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+
+    def set_levels(self, *levels):
+        self.path.write_text(json.dumps({"levels": levels}), encoding="ascii")
+        self.clock.return_value += 1
+
+    def test_exact_level_selection_reloads_and_accepts_empty_set(self):
+        def emit():
+            for level in ("DEBUG", "INFO", "WARNING", "ERROR"):
+                self.logger.write(level, "example")
+
+        emit()
+        self.set_levels("INFO", "DEBUG")
+        emit()
+        self.set_levels()
+        emit()
+        self.assertEqual(self.output.getvalue().splitlines(), [
+            "WARNING example", "ERROR example", "DEBUG example", "INFO example",
+        ])
+
+    def test_invalid_settings_use_defaults_without_echoing_file(self):
+        for invalid in (b'{"levels":["INFO","private"]}', b'{"levels":[true]}', b'{"levels":"INFO"}',
+                        b'{"levels":[],"private":1}', b'["INFO"]', b'\xff', b' ' * 1025):
+            with self.subTest(invalid=invalid[:80]):
+                self.set_levels("INFO")
+                self.assertTrue(self.logger.enabled("INFO"))
+                self.path.write_bytes(invalid)
+                self.clock.return_value += 1
+                self.assertFalse(self.logger.enabled("INFO"))
+                self.assertTrue(self.logger.enabled("ERROR"))
+        self.assertEqual(self.output.getvalue(), "")
+
+    def test_idle_status_is_rate_limited_and_never_touches_a_backend(self):
+        backends = {mode: Mock() for mode in gw.TUNNELS}
+        controller = gw.Controller(IP, backends)
+        controller.report()
+        self.set_levels("DEBUG")
+        controller.report()
+        controller.report()
+        self.clock.return_value += gw.STATUS_LOG_INTERVAL
+        controller.report()
+        self.set_levels()
+        controller.report()
+        self.set_levels("DEBUG")
+        controller.report()
+        self.assertEqual(self.output.getvalue().splitlines(), [
+            "DEBUG WARP status requested=off active=direct wgcf=off masque=off",
+        ] * 3)
+        self.assertTrue(all(not backend.mock_calls for backend in backends.values()))
+
+    def test_wgcf_health_log_uses_real_checks_without_raw_command_output(self):
+        self.set_levels("DEBUG")
+        service = gw.Backend("wgcf")
+        def fake(*args, **kwargs):
+            if args[0] == "cat":
+                return "1\n"
+            if args[0] == "curl":
+                return "warp=on\nip=198.51.100.1\nsecret=private"
+            if "get" in args:
+                return json.dumps([{"dev": "wgcf0" if args[-1] == "eth0" else "eth0", "src": SOURCE}])
+            return ""
+        with patch.object(gw, "run", side_effect=fake):
+            service.check(SOURCE, threading.Event())
+        self.assertEqual(self.output.getvalue(),
+                         "DEBUG WARP wgcf health check result=ok stage=cloudflare_trace masque_daemon=unused duration_ms=0\n")
+
+    def test_masque_health_log_reports_a_dead_daemon_without_raw_output(self):
+        self.set_levels("DEBUG")
+        service = gw.Backend("masque")
+        service.daemon = Mock(poll=Mock(return_value=139))
+        with patch.object(gw, "run") as run, self.assertRaises(gw.Failure):
+            service.check(SOURCE, threading.Event())
+        run.assert_not_called()
+        self.assertEqual(self.output.getvalue(),
+                         "DEBUG WARP masque health check result=failed stage=daemon "
+                         "masque_daemon=exited(139) duration_ms=0\n")
+
+
 class MasquePackageTests(unittest.TestCase):
     def test_bad_download_never_extracted(self):
         with tempfile.TemporaryDirectory() as work:

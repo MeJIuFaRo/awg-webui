@@ -1,11 +1,13 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f6f5f2">
-  <title>AWG · Панель управления</title>
+  <title>AWG · Control panel</title>
+  <script src="./i18n.js"></script>
+  <script defer src="./errors.js"></script>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
   <link rel="stylesheet" href="./fonts/fonts.css">
   <link rel="stylesheet" href="./style.css">
@@ -17,6 +19,7 @@
   <link rel="stylesheet" href="./choices.css">
   <link rel="stylesheet" href="./backup.css">
   <link rel="stylesheet" href="./events.css">
+  <link rel="stylesheet" href="./language.css">
   <script defer src="./vendor/toggle.js"></script>
   <script defer src="./vendor/button.js"></script>
   <script defer src="./vendor/sortable.js"></script>
@@ -36,6 +39,7 @@
   <script defer src="./vendor/slider.js"></script>
   <script defer src="./vendor/accordion.js"></script>
   <script defer src="./vendor/select.js"></script>
+  <script defer src="./vendor/segmented.js"></script>
   <script defer src="./choices.js"></script>
   <script defer src="./fields.js"></script>
   <script defer src="./scale.js"></script>
@@ -78,8 +82,9 @@
   </svg>
 
   <div class="ui-frame">
-  <div id="loading" class="loading-screen"><div class="brand-mark large"><span></span><i></i></div><p>Подключаемся к панели…</p></div>
+  <div id="loading" class="loading-screen"><div class="brand-mark large"><span></span><i></i></div><p><span lang="en">Connecting to the panel…</span><span lang="ru">Подключаемся к панели…</span></p></div>
   <main id="login" class="login-screen" hidden></main>
+  <sakuga-segmented class="language-picker" id="login-language" options="RU,EN" label="Language"></sakuga-segmented>
   <div id="app" class="app-shell" hidden>
     <aside class="sidebar">
       <a class="brand" href="#overview" aria-label="AWG, обзор"><span class="brand-mark"><span></span><i></i></span><span class="brand-copy"><strong>AWG<span>.</span></strong><small>CONTROL PLANE</small></span></a>
@@ -94,7 +99,7 @@
       </nav>
       <div class="sidebar-bottom">
         <div class="sidebar-note"><span class="note-icon"><svg aria-hidden="true"><use href="#i-shield"/></svg></span><div><strong id="session-name"></strong><small id="session-role"></small></div></div>
-        <button class="sidebar-action" id="logout"><svg><use href="#i-exit"/></svg> Выйти из панели</button>
+        <button class="sidebar-action" id="logout"><svg><use href="#i-exit"/></svg> <span>Выйти из панели</span></button>
       </div>
     </aside>
     <section class="workspace">
@@ -102,10 +107,10 @@
         <div class="topbar-title"><span class="breadcrumb">ПАНЕЛЬ УПРАВЛЕНИЯ</span><span class="breadcrumb-slash">/</span><strong id="top-title">Обзор</strong></div>
         <div class="topbar-actions">
           <span id="top-health" class="health-pill"><span class="status-dot"></span> <span>Проверяем</span></span>
-          <div class="scale-controls" role="group" aria-label="Масштаб панели">
+          <div class="scale-controls">
             <sakuga-slider id="scale-slider" min="0" max="200" step="10" value="100" label="Масштаб панели"></sakuga-slider>
-            <button type="button" class="icon-button" id="scale-reset" title="Сбросить масштаб до 100%" aria-label="Сбросить масштаб до 100%"><svg aria-hidden="true"><use href="#i-refresh"/></svg></button>
           </div>
+          <sakuga-segmented class="language-picker" id="language" options="RU,EN" label="Language"></sakuga-segmented>
           <button class="icon-button theme-toggle" id="theme" aria-label="Переключить тему" title="Переключить тему"><svg><use href="#i-moon"/></svg></button>
           <button class="icon-button mobile-logout" id="mobile-logout" aria-label="Выйти"><svg><use href="#i-exit"/></svg></button>
         </div>

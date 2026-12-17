@@ -6,6 +6,7 @@ RUN apk add --no-cache build-base
 COPY app/go.mod app/go.sum ./
 RUN go mod download && go mod verify
 COPY app/*.go ./
+COPY app/loglevel/*.go ./loglevel/
 COPY app/portbind/*.go ./portbind/
 COPY app/paneladdr/*.go ./paneladdr/
 RUN --mount=type=cache,target=/root/.cache/go-build go build -mod=readonly -trimpath -ldflags="-s -w -linkmode external -extldflags -static" -o /app .
@@ -18,6 +19,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -mod=
 
 FROM compiler AS edge-build
 COPY app/go.mod ./
+COPY app/loglevel/*.go ./loglevel/
 COPY app/paneladdr/*.go ./paneladdr/
 COPY app/edge/*.go ./edge/
 RUN --network=none --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /awg-edge ./edge
@@ -34,9 +36,13 @@ ADD --checksum=sha256:5390f79949b9972669d006de95778ea9883fc16f7712a8b9ebfe63f96b
 RUN tar -xzf /tmp/awg.tar.gz --strip-components=1 && CGO_ENABLED=0 go list -mod=readonly -deps . >/dev/null && go mod verify
 COPY app/portbind/client.go ./conn/portbind/
 COPY deploy/host_port_linux.go ./conn/
+COPY app/loglevel/*.go ./loglevel/
+COPY app/awg_log.go deploy/awg_log_linux.go ./
 # Select the listener once per IPv4/IPv6 pair. Fail if the pinned source changes.
 RUN --network=none --mount=type=cache,target=/root/.cache/go-build \
     test "$(grep -c '^again:$' conn/bind_std.go)" = 1 && \
+    test "$(grep -c 'logger := device.NewLogger(' main.go)" = 1 && \
+    sed -i 's/logger := device.NewLogger(/logger := newAWGLogger(/' main.go && \
     sed -i '/^again:$/a\    listenNet := hostListeners(uport)' conn/bind_std.go && \
     CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /amneziawg-go .
 
@@ -52,6 +58,7 @@ COPY --from=app-build /app /app
 ENTRYPOINT ["/app","agent"]
 
 FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS web
+RUN mkdir -p /run/awg-logging && chown 10001:10001 /run/awg-logging && chmod 0755 /run/awg-logging
 RUN for dir in /auth /auth-key /restore /traffic /events /run/events /run/awg-port /panel; do \
       mkdir -p "$dir" && chown 10001:10001 "$dir" && chmod 0700 "$dir" || exit 1; \
     done

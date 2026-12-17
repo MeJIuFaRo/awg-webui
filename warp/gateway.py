@@ -22,6 +22,9 @@ from pathlib import Path
 DATA = Path("/var/lib/awg-warp")
 CLOUDFLARE = Path("/var/lib/cloudflare-warp")
 SOCKET = Path("/run/gateway/control.sock")
+LOG_LEVELS_FILE = Path("/run/awg-logging/levels.json")
+LOG_LEVELS = frozenset(("DEBUG", "INFO", "WARNING", "ERROR"))
+DEFAULT_LOG_LEVELS = frozenset(("WARNING", "ERROR"))
 NETWORK = ipaddress.IPv4Network("172.29.172.0/24")
 TUNNELS = {"wgcf": "wgcf0", "masque": "CloudflareWARP"}
 TABLE = "51907"
@@ -29,6 +32,46 @@ RULE_PRIORITIES = ("220", "221", "222")
 CHECK_INTERVAL = 10
 RETRY_MIN, RETRY_MAX = 5, 90
 PREFERRED_RETRY_MIN, PREFERRED_RETRY_MAX = 60, 900
+STATUS_LOG_INTERVAL = 15
+
+
+class GatewayLog:
+    def __init__(self, path):
+        self.path = path
+        self.levels = DEFAULT_LOG_LEVELS
+        self.refresh_at = 0
+        self.lock = threading.Lock()
+
+    def read_levels(self):
+        try:
+            with self.path.open("rb") as file:
+                raw = file.read(1025)
+            if len(raw) <= 1024:
+                settings = json.loads(raw)
+                if isinstance(settings, dict) and set(settings) == {"levels"}:
+                    levels = settings["levels"]
+                    if isinstance(levels, list) and all(isinstance(level, str) and level in LOG_LEVELS
+                                                        for level in levels):
+                        return frozenset(levels)
+        except (OSError, ValueError, RecursionError):
+            pass
+        return DEFAULT_LOG_LEVELS
+
+    def enabled(self, level):
+        with self.lock:
+            now = time.monotonic()
+            if now >= self.refresh_at:
+                self.refresh_at = now + 1
+                self.levels = self.read_levels()
+            return level in self.levels
+
+    def write(self, level, format_string, *values):
+        if self.enabled(level):
+            with self.lock, contextlib.suppress(OSError):
+                print(f"{level} {format_string % values}", file=sys.stderr, flush=True)
+
+
+LOG = GatewayLog(LOG_LEVELS_FILE)
 
 
 class Failure(Exception):
@@ -261,19 +304,37 @@ table inet awg_warp {{
             self.has_routes = False
 
     def check(self, source, cancel):
-        if self.daemon is not None and self.daemon.poll() is not None:
-            raise Failure("Служба MASQUE остановилась")
-        if run("cat", "/proc/sys/net/ipv4/ip_forward").strip() != "1":
-            raise Failure("В контейнере отключена пересылка IPv4")
-        self.routes()
-        for target, origin, incoming, outgoing in (
-            ("1.1.1.1", source, "eth0", self.tunnel),
-            (source, "1.1.1.1", self.tunnel, "eth0"),
-        ):
-            rows = json.loads(run("ip", "-j", "-4", "route", "get", target, "from", origin, "iif", incoming))
-            if len(rows) != 1 or rows[0].get("dev") != outgoing:
-                raise Failure("Неверный маршрут через WARP")
-        probe(self.tunnel, cancel)
+        started = time.monotonic()
+        stage, result = "daemon", "failed"
+        daemon = "absent" if self.mode == "masque" else "unused"
+        try:
+            if self.daemon is not None:
+                exit_code = self.daemon.poll()
+                if exit_code is not None:
+                    daemon = f"exited({exit_code:d})"
+                    raise Failure("Служба MASQUE остановилась")
+                daemon = "running"
+            stage = "ipv4_forwarding"
+            if run("cat", "/proc/sys/net/ipv4/ip_forward").strip() != "1":
+                raise Failure("В контейнере отключена пересылка IPv4")
+            stage = "route_policy"
+            self.routes()
+            for stage, target, origin, incoming, outgoing in (
+                ("outbound_route", "1.1.1.1", source, "eth0", self.tunnel),
+                ("return_route", source, "1.1.1.1", self.tunnel, "eth0"),
+            ):
+                rows = json.loads(run("ip", "-j", "-4", "route", "get", target, "from", origin, "iif", incoming))
+                if len(rows) != 1 or rows[0].get("dev") != outgoing:
+                    raise Failure("Неверный маршрут через WARP")
+            stage = "cloudflare_trace"
+            probe(self.tunnel, cancel)
+            result = "ok"
+        except Cancelled:
+            result = "cancelled"
+            raise
+        finally:
+            LOG.write("DEBUG", "WARP %s health check result=%s stage=%s masque_daemon=%s duration_ms=%d",
+                      self.mode, result, stage, daemon, (time.monotonic() - started) * 1000)
 
     def wireguard(self, cancel, attempt):
         account = DATA / "wgcf-account.toml"
@@ -400,10 +461,26 @@ class Controller:
         self.closing = False
         self.active = "direct"
         self.states = dict.fromkeys(TUNNELS, ("off", ""))
+        self.report_at = 0
 
     def set_state(self, mode, state, error=""):
+        previous = self.states[mode][0]
         self.states[mode] = (state, error)
+        if previous != state:
+            LOG.write("INFO", "WARP %s state=%s previous=%s", mode, state, previous)
         self.cv.notify_all()
+
+    def report(self):
+        if not LOG.enabled("DEBUG"):
+            self.report_at = 0
+            return
+        now = time.monotonic()
+        if now >= self.report_at:
+            self.report_at = now + STATUS_LOG_INTERVAL
+            with self.cv:
+                status = ("on" if self.source else "off", self.active,
+                          self.states["wgcf"][0], self.states["masque"][0])
+            LOG.write("DEBUG", "WARP status requested=%s active=%s wgcf=%s masque=%s", *status)
 
     def status(self):
         with self.cv:
@@ -456,13 +533,16 @@ class Controller:
             pause(cancel)
             self.set_state(mode, "connecting")
         state, error = "off", ""
+        stage = "startup"
         try:
             backend.start(cancel, attempts[mode])
             while True:
                 pause(cancel)
+                stage = "health_check"
                 backend.check(source, cancel)
                 with self.cv:
                     pause(cancel)
+                    stage = "forwarding_guard"
                     backend.guard(source)
                     if self.active != mode:
                         self.active = mode
@@ -475,6 +555,7 @@ class Controller:
                     failures = max(0, attempts["wgcf"] - 1)
                     retry_at = now + min(PREFERRED_RETRY_MAX, PREFERRED_RETRY_MIN * 2 ** min(failures, 5))
                 if retry_at is not None and now >= retry_at:
+                    LOG.write("INFO", "WARP retrying the preferred wgcf tunnel")
                     return
                 pause(cancel, CHECK_INTERVAL if retry_at is None else min(CHECK_INTERVAL, retry_at - now))
         except Cancelled:
@@ -483,6 +564,8 @@ class Controller:
             attempts[mode] += 1
             state = "error"
             error = str(exc) if isinstance(exc, Failure) else "Ошибка службы WARP"
+            LOG.write("WARNING", "WARP %s failed stage=%s consecutive_failures=%d",
+                      mode, stage, attempts[mode])
         finally:
             with self.cv:
                 if not cancel.is_set():
@@ -506,9 +589,10 @@ class Controller:
                         pause(cancel, min(RETRY_MAX, RETRY_MIN * 2 ** min(attempts["masque"] - 1, 5)))
             except Cancelled:
                 continue
-            except Failure:
+            except Exception:
                 # Restart the namespace if a closed guard or cleanup could
                 # not be confirmed, instead of enabling a second tunnel.
+                LOG.write("ERROR", "WARP controller failed while closing forwarding or cleaning up a tunnel")
                 return
 
     def shutdown(self):
@@ -534,6 +618,7 @@ class Handler(BaseHTTPRequestHandler):
         except Failure:
             code, result = 503, {"error": "Сбой правил пересылки WARP"}
             self.server.failed = True
+            LOG.write("ERROR", "WARP control request failed while applying forwarding rules")
         payload = json.dumps(result, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -545,9 +630,14 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
+    class ControlServer(socketserver.UnixStreamServer):
+        def handle_error(self, request, client_address):
+            if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+                LOG.write("ERROR", "WARP control request failed")
+
     os.umask(0o077)
     if os.getuid() != 0:
-        raise SystemExit("Требуется root внутри изолированного контейнера")
+        raise Failure("Требуется root внутри изолированного контейнера")
     for folder in (DATA, CLOUDFLARE, SOCKET.parent):
         folder.mkdir(parents=True, exist_ok=True)
         folder.chmod(0o700)
@@ -560,17 +650,19 @@ def main():
         signal.signal(sig, lambda *_: stopping.set())
     if SOCKET.is_socket():
         SOCKET.unlink()
-    with socketserver.UnixStreamServer(str(SOCKET), Handler) as server:
+    with ControlServer(str(SOCKET), Handler) as server:
         SOCKET.chmod(0o600)
         server.controller = controller
         server.failed = False
         server.timeout = 0.5
         Handler.timeout = 3
         worker.start()
+        LOG.write("INFO", "WARP gateway ready with forwarding closed")
         try:
             while not stopping.is_set():
                 if server.failed or not worker.is_alive():
-                    raise SystemExit("Сбой контроллера WARP")
+                    raise SystemExit(1)
+                controller.report()
                 server.handle_request()
         finally:
             SOCKET.unlink(missing_ok=True)
@@ -594,4 +686,8 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["check"]:
         check_controller()
     else:
-        main()
+        try:
+            main()
+        except Exception:
+            LOG.write("ERROR", "WARP gateway could not start or shut down cleanly")
+            raise SystemExit(1) from None

@@ -33,8 +33,4 @@
   // Keep the track still under the pointer until the native range commits.
   range.addEventListener('input', preview);
   slider.addEventListener('change', () => apply(true));
-  document.querySelector('#scale-reset').addEventListener('click', () => {
-    slider.value = 100;
-    apply(true);
-  });
 })();

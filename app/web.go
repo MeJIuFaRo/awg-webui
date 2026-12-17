@@ -7,13 +7,15 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log"
 	"net"
 	"net/http"
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/MeJIuFaRo/awg-webui/loglevel"
 )
 
 var agentRoutes = []string{
@@ -53,6 +55,9 @@ type certificateInfo struct {
 }
 type webServer struct {
 	sync.Mutex
+	apiCalls     atomic.Uint64
+	apiTime      atomic.Int64
+	proxyErrors  atomic.Uint64
 	configMu     sync.RWMutex
 	backupMu     sync.Mutex
 	authDir      string
@@ -159,12 +164,16 @@ func (s *webServer) proxy(client *http.Client) http.HandlerFunc {
 		}
 		resp, e := client.Do(req)
 		if e != nil {
+			s.proxyErrors.Add(1)
 			failure(w, 503, "Сервис временно недоступен")
 			return
 		}
 		defer resp.Body.Close()
+		if resp.StatusCode >= 500 {
+			s.proxyErrors.Add(1)
+		}
 		if r.Method != "GET" {
-			log.Printf("%s %d", r.Pattern, resp.StatusCode)
+			loglevel.Infof("%s %d", r.Pattern, resp.StatusCode)
 		}
 		if resp.StatusCode == http.StatusOK && r.Pattern == "POST /api/v1/clients/{id}/profile" {
 			profileResponse(w, resp.Body)
@@ -194,6 +203,7 @@ func (s *webServer) proxy(client *http.Client) http.HandlerFunc {
 			v["expires"] = cert.expires
 			v["certStatus"] = cert.status
 			v["certStaging"] = cert.staging
+			v["composeProject"] = os.Getenv("AWG_COMPOSE_PROJECT")
 			respond(w, 200, v)
 			return
 		}
@@ -227,7 +237,14 @@ func (s *webServer) handler() http.Handler {
 		mux.HandleFunc(p, s.proxy(s.eventsClient))
 	}
 	public := http.NewServeMux()
-	public.Handle("/api/", s.authorize(mux))
+	protected := s.authorize(mux)
+	public.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		protected.ServeHTTP(w, r)
+		s.apiTime.Add(time.Since(start).Microseconds())
+		s.apiCalls.Add(1)
+	})
+	public.HandleFunc("GET /{$}", panelIndex("/web/index.html", os.Getenv("AWG_UI_LANG")))
 	public.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) })
 	static := http.NewServeMux()
 	static.Handle("GET /", http.FileServer(http.Dir("/web")))
@@ -247,6 +264,11 @@ func webMain() error {
 		return err
 	}
 	s := newWebServer("/auth")
+	loglevel.Diagnostics(func() {
+		n := s.apiCalls.Load()
+		mean := s.apiTime.Load() / int64(max(n, 1))
+		loglevel.Debugf("Panel API since start: requests=%d mean_us=%d upstream_failures=%d", n, mean, s.proxyErrors.Load())
+	})
 	s.backupDir = "/auth/backups"
 	s.restoreDir = restoreStateDir
 	if err := os.MkdirAll(s.backupDir, 0700); err != nil {

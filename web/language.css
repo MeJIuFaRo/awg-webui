@@ -1,0 +1,75 @@
+html[lang="en"] #loading [lang="ru"],
+html[lang="ru"] #loading [lang="en"],
+#login[hidden] + #login-language { display:none; }
+
+#login-language { position:absolute; inset:24px 26px auto auto; }
+#login { padding-block-start:max(76px, env(safe-area-inset-top)); }
+.account-row:has(.account-language) { align-items:flex-start;flex-wrap:wrap; }
+.account-row:has(.account-language) .account-label { min-width:min(100%,130px); }
+.account-language {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:flex-start;
+  gap:8px;
+  font:650 12px/1.4 var(--font-body);
+}
+.account-language label { display:flex;align-items:center;min-height:42px; }
+.account-language sakuga-select { width:175px;max-width:100%; }
+@container awg-ui (max-width:740px) {
+  .account-language { width:100%;justify-content:space-between; }
+  .account-language sakuga-select { flex:1 1 152px; }
+}
+.language-picker {
+  flex:none;
+  line-height:0;
+  --sk-card:var(--surface);
+  --sk-ink:var(--purple);
+  --sk-acc:var(--ink);
+  --sk-soft:var(--purple-soft);
+}
+.language-picker::part(bar) {
+  border:1px solid var(--line);
+  box-shadow:0 2px 0 var(--purple-soft);
+  gap:2px;
+}
+.language-picker::part(option) {
+  width:40px;
+  height:30px;
+  padding:0;
+  font:800 12px/1 var(--font-heading);
+  letter-spacing:.03em;
+}
+.topbar-title strong { overflow-wrap:anywhere;font-size:12px; }
+.topbar .health-pill { white-space:nowrap; }
+@container awg-ui (min-width:651px) and (max-width:720px) {
+  .topbar-actions { gap:8px; }
+  .scale-controls { width:175px; }
+}
+@container awg-ui (min-width:851px) and (max-width:1180px) {
+  .topbar-title .breadcrumb,.topbar-title .breadcrumb-slash { display:none; }
+  .topbar-actions { gap:8px; }
+  .scale-controls { width:175px; }
+}
+@container awg-ui (max-width:650px) {
+  .topbar {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) repeat(4,auto);
+    gap:2px 8px;
+    padding:10px 12px 6px;
+  }
+  .topbar-actions { display:contents; }
+  .scale-controls { grid-row:2;grid-column:1/-1;width:100%; }
+  .topbar-title .breadcrumb,.topbar-title .breadcrumb-slash { display:none; }
+  .language-picker::part(option) { width:42px;height:32px; }
+  #login-language { inset:16px 16px auto auto; }
+}
+@container awg-ui (max-width:316px) {
+  .topbar { grid-template-columns:1fr auto auto auto;column-gap:5px;padding-inline:8px; }
+  .topbar-title { grid-row:1;grid-column:1/-1; }
+  .scale-controls { grid-row:3; }
+  .language-picker::part(option) { width:34px;height:28px; }
+}
+@container awg-ui (max-width:190px) {
+  .topbar { column-gap:2px;padding-inline:4px; }
+  .language-picker::part(option) { width:30px; }
+}
