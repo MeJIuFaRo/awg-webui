@@ -77,6 +77,11 @@ class TopologyTest(unittest.TestCase):
         self.assertEqual(users("agentrun"), {"web", "awg"})
         self.assertEqual(users("auth"), {"web"})
         self.assertEqual(users("auth-key"), {"web"})
+        control = "/run/awg-webui-update"
+        self.assertEqual(users(control), {"web"})
+        updater = mounts(services["web"])[control]
+        self.assertEqual(updater["target"], control)
+        self.assertTrue(updater["read_only"])
         self.assertEqual(users("identity"), {"awg"})
         self.assertEqual(users("dnsdata"), {"awg"})
         self.assertEqual(users("certificates"), {"edge"})

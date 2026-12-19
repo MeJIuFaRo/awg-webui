@@ -20,6 +20,7 @@
   <link rel="stylesheet" href="./backup.css">
   <link rel="stylesheet" href="./events.css">
   <link rel="stylesheet" href="./language.css">
+  <link rel="stylesheet" href="./updates.css">
   <script defer src="./vendor/toggle.js"></script>
   <script defer src="./vendor/button.js"></script>
   <script defer src="./vendor/sortable.js"></script>
@@ -40,6 +41,8 @@
   <script defer src="./vendor/accordion.js"></script>
   <script defer src="./vendor/select.js"></script>
   <script defer src="./vendor/segmented.js"></script>
+  <script defer src="./vendor/dialog.js"></script>
+  <script defer src="./vendor/star-rating.js"></script>
   <script defer src="./choices.js"></script>
   <script defer src="./fields.js"></script>
   <script defer src="./scale.js"></script>
@@ -50,6 +53,7 @@
   <script defer src="./events.js"></script>
   <script defer src="./dns-import.js"></script>
   <script defer src="./backup.js"></script>
+  <script defer src="./updates.js"></script>
   <script defer src="./app.js"></script>
 </head>
 <body>
@@ -100,6 +104,12 @@
       <div class="sidebar-bottom">
         <div class="sidebar-note"><span class="note-icon"><svg aria-hidden="true"><use href="#i-shield"/></svg></span><div><strong id="session-name"></strong><small id="session-role"></small></div></div>
         <button class="sidebar-action" id="logout"><svg><use href="#i-exit"/></svg> <span>Выйти из панели</span></button>
+        <div class="project-actions">
+          <button type="button" class="button subtle" data-action="check-updates" aria-haspopup="dialog" hidden><svg aria-hidden="true"><use href="#i-refresh"/></svg><span></span></button>
+          <a class="github-star" href="https://github.com/MeJIuFaRo/awg-webui" target="_blank" rel="noopener noreferrer">
+            <sakuga-star-rating aria-hidden="true"></sakuga-star-rating>
+          </a>
+        </div>
       </div>
     </aside>
     <section class="workspace">
@@ -122,6 +132,21 @@
     <nav class="mobile-nav" aria-label="Основное меню"><a href="#overview" data-nav="overview"><svg><use href="#i-grid"/></svg><span>Обзор</span></a><a href="#clients" data-nav="clients"><svg><use href="#i-users"/></svg><span>Клиенты</span></a><a href="#dns" data-nav="dns" hidden><svg><use href="#i-shield"/></svg><span>DNS</span></a><a href="#backup" data-nav="backup" hidden><svg><use href="#i-download"/></svg><span>Копии</span></a><a href="#events" data-nav="events"><svg><use href="#i-events"/></svg><span>События</span></a><a href="#settings" data-nav="settings"><svg><use href="#i-settings"/></svg><span>Настройки</span></a></nav>
   </div>
   <dialog id="modal" class="modal" aria-labelledby="modal-title"></dialog>
+  <dialog id="update-dialog" aria-labelledby="update-title" aria-describedby="update-phase">
+    <sakuga-dialog>
+      <h2 id="update-title" tabindex="-1"></h2>
+      <p id="update-versions"></p>
+      <sakuga-progress id="update-progress" data-local-progress done-label="100%" hidden></sakuga-progress>
+      <p id="update-phase" role="status" aria-atomic="true"></p>
+      <a id="update-release" class="text-link" target="_blank" rel="noopener noreferrer" hidden></a>
+      <div class="form-actions">
+        <button class="button secondary" type="button" id="update-cancel"></button>
+        <button class="button" type="button" id="update-install"></button>
+        <button class="button" type="button" id="update-finish" hidden></button>
+      </div>
+    </sakuga-dialog>
+  </dialog>
+  <sakuga-toast id="update-notice" enter-from="right" hide-when-closed duration="4" hidden></sakuga-toast>
   <div id="toasts" class="toasts" aria-live="polite"></div>
   </div>
   <canvas class="sakuga-fx" aria-hidden="true"></canvas>

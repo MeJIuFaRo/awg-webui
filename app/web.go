@@ -64,6 +64,7 @@ type webServer struct {
 	backupDir    string
 	restoreDir   string
 	eventsClient *http.Client
+	updates      *updateManager
 	sessions     map[string]webSession
 	rates        map[string]rate
 	loginGate    chan struct{}
@@ -82,7 +83,7 @@ func newWebServer(dir string) *webServer {
 	events := unixClient(eventSocket)
 	events.Timeout = 13 * time.Second
 	return &webServer{
-		authDir: dir, backupDir: dir, restoreDir: dir, eventsClient: events,
+		authDir: dir, backupDir: dir, restoreDir: dir, eventsClient: events, updates: newUpdateManager(dir),
 		sessions: map[string]webSession{}, rates: map[string]rate{}, loginGate: make(chan struct{}, 1),
 	}
 }
@@ -216,6 +217,7 @@ func (s *webServer) handler() http.Handler {
 	mux := http.NewServeMux()
 	registerSpeed(mux)
 	s.registerAccounts(mux)
+	s.registerUpdates(mux)
 	mux.HandleFunc("POST /api/v1/logout", func(w http.ResponseWriter, r *http.Request) {
 		if c, e := r.Cookie(cookieName); e == nil {
 			s.Lock()
@@ -237,6 +239,7 @@ func (s *webServer) handler() http.Handler {
 		mux.HandleFunc(p, s.proxy(s.eventsClient))
 	}
 	public := http.NewServeMux()
+	public.HandleFunc("GET /update-progress/{id}", s.updates.progress)
 	protected := s.authorize(mux)
 	public.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -278,6 +281,7 @@ func webMain() error {
 	if err := backup.recover(s); err != nil {
 		return errors.New("не удалось завершить откат настроек при запуске")
 	}
+	go s.updates.schedule()
 	server := &http.Server{Addr: ":8080", Handler: s.handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 45 * time.Second, WriteTimeout: 130 * time.Second, IdleTimeout: 65 * time.Second, MaxHeaderBytes: 32768}
 	return server.ListenAndServe()
 }

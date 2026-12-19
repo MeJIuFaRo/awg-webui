@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -30,6 +31,31 @@ type principal struct {
 func currentAccount(r *http.Request) principal {
 	a, _ := r.Context().Value(accountContext{}).(principal)
 	return a
+}
+
+// Call under the account writer lock or the exclusive configuration lock.
+func (s *webServer) liveAdministrator(w http.ResponseWriter, r *http.Request) bool {
+	c, err := r.Cookie(cookieName)
+	if err != nil {
+		failure(w, 401, "Войдите заново")
+		return false
+	}
+	s.Lock()
+	session := s.sessions[c.Value]
+	s.Unlock()
+	actor := currentAccount(r)
+	live, err := loadAccounts(s.authDir)
+	if err != nil {
+		failure(w, 503, "Недоступны учётные записи")
+		return false
+	}
+	user, ok := live.lookup(actor.ID)
+	if !ok || user.Role != administrator || session.id != actor.ID || !time.Now().Before(session.expires) ||
+		user.version() != session.version || actor.version != session.version {
+		failure(w, 401, "Войдите заново")
+		return false
+	}
+	return true
 }
 
 // Compare the matched method and route, not a path prefix. New endpoints
@@ -96,6 +122,17 @@ func (s *webServer) authorize(api *http.ServeMux) http.Handler {
 		if a.Role != administrator && !(a.Role == moderator && moderatorRoute(pattern)) {
 			failure(w, 403, "Недостаточно прав")
 			return
+		}
+		// During installation the host holds the exclusive lock on this directory.
+		// Let existing mutations finish before accepting an update, including restores.
+		if r.Method != "GET" && pattern != "POST /api/v1/updates/install" && pattern != "POST /api/v1/logout" &&
+			pattern != "POST /api/v1/updates/check" && s.updates.connected() {
+			lock, err := tryRestoreLock(s.updates.runDir, syscall.LOCK_SH)
+			if err != nil {
+				failure(w, 409, "Выполняется обновление панели")
+				return
+			}
+			defer lock.Close()
 		}
 		user := sessionIdentity{a.public(), b.Languages[a.ID]}
 		ctx := context.WithValue(r.Context(), accountContext{}, principal{user, session.version})

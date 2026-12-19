@@ -66,6 +66,10 @@ COPY licenses/ /usr/share/doc/awg-webui/licenses/
 COPY LICENSE docs/THIRD_PARTY_NOTICES.md /usr/share/doc/awg-webui/
 COPY --from=app-build /app /app
 COPY --chown=10001:10001 web /web
+# Embed only the GitHub version. Docker tags and the VPN protocol version can differ.
+RUN --network=none --mount=type=bind,source=deploy/release.json,target=/tmp/release.json \
+    sed -n 's/^ *"version": *"\(v[0-9][0-9.]*\)".*/\1/p' /tmp/release.json > /web/release-version && \
+    test "$(wc -l < /web/release-version)" -eq 1 && grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$' /web/release-version
 USER 10001:10001
 RUN test -s /web/index.html && test -s /web/app.js && find /web -type f -exec cat {} + >/dev/null
 ENTRYPOINT ["/app"]

@@ -1,4 +1,4 @@
-// Sakuga Toast: a notification that streaks in from the left as a smear with speed lines behind it, lands in a cloud of dust with ズザッ
+// Sakuga Toast: a notification that streaks in from the left (or enter-from="right"), lands in a cloud of dust with ズザッ
 // in dotted letters, wobbles, and after a while leaves by shrinking.
 //
 // One file, no dependencies. Load it with a script tag, put <sakuga-toast></sakuga-toast> where the toast should appear, and call
@@ -26,20 +26,53 @@ class SakugaToast extends fx.Base {
   // show a message. It stays for the duration attribute (2.6 seconds by default), or until hide().
   show(text) {
     if (!this.toast) return; this.msg.textContent = text ?? this.getAttribute('message') ?? 'Saved successfully!';
-    this.toast.classList.add('on'); this.sx.x = -280; this.sx.v = 1000; this.sx.to = 0; this.ss.x = 1; this.ss.to = 1; this.ss.k = 420; this.state = 1;
+    this.slideDir = this.getAttribute('enter-from') === 'right' ? -1 : 1;
+    this.toast.classList.add('on');
+    this.slideWidth = Math.max(1, this.toast.offsetWidth);
+    this.sx.x = this.slideDir < 0 ? this.slideWidth + 24 : -280;
+    this.sx.d = this.slideDir < 0 ? 26 : 18;
+    this.sx.v = 1000 * this.slideDir; this.sx.to = 0; this.ss.x = 1; this.ss.to = 1; this.ss.k = 420; this.state = 1;
     if (fx.calm) { this.sx.x = 0; this.sx.v = 0; }
+    this.toast.style.transform = `translateX(${this.sx.x}px)`;
   }
   hide() { if (!this.open) return; this.state = 3; this.ss.to = 0; this.ss.k = 500; const c = at(this.toast); puff(c.x, c.y, { size: 9, n: 4, life: 0.5 }); }
   frame(dt) {
-    this.t += dt; if (!this.state) return; const x = this.sx.step(dt), sc = this.ss.step(dt), st = 1 + Math.min(1.5, Math.abs(this.sx.v) * 0.0017);
+    this.t += dt; if (!this.state) return;
+    const x = this.sx.step(dt), sc = this.ss.step(dt);
+    // Let the streak settle inside the left gutter before the message lands.
+    const room = this.slideDir < 0 ? Math.max(0, 2 * x / this.slideWidth) : 1.5;
+    const st = 1 + Math.min(room, 1.5, Math.abs(this.sx.v) * 0.0017);
     this.toast.style.transform = `translateX(${x}px) scale(${st * sc}, ${sc / Math.sqrt(st)})`;
-    if (this.state === 1) { const c = at(this.toast); if (Math.random() < 0.8) lines(c.x - c.w / 2 - 6, c.y + rnd(-14, 14), { n: 1, dir: Math.PI, len: 80, spread: 2, life: 0.22 });
-      if (x > -10) { this.state = 2; this.at0 = this.t;   // it lands
-        lines(c.x - c.w / 2 - 4, c.y, { n: 9, dir: Math.PI, len: 70, spread: 18, life: 0.4 }); for (const u of [-0.5, -0.36, -0.2]) puff(c.x + c.w * u, c.y + c.h / 2 + 4, { size: rnd(8, 12), n: 4, vx: -rnd(10, 30), vy: -8, life: rnd(0.7, 1) });
-          puff(c.x + c.w / 2 + 8, c.y + 10, { size: 7, n: 3, vx: 20, life: 0.6 }); shards(c.x - c.w / 2, c.y + 12, { n: 4, size: 4, dir: Math.PI + 0.5, arc: 1.6 }); ticks(c.x + 30, c.y + c.h / 2 + 12, { dir: 0.5, n: 2, r: 4, len: 16 });
-          sfx('zuza', c.x - 34, c.y - 58, { size: 124, rot: -0.1, ...dotted() }); wob(c.x + c.w / 2 + 6, c.y, { dir: 1 }); } }
+    if (this.state === 1) {
+      const c = at(this.toast), dir = this.slideDir, trail = dir > 0 ? Math.PI : 0;
+      const rear = c.x - dir * c.w / 2, front = c.x + dir * c.w / 2;
+      if (Math.random() < 0.8) lines(rear - dir * 6, c.y + rnd(-14, 14), { n: 1, dir: trail, len: 80, spread: 2, life: 0.22 });
+      if (x * dir > -10) {
+        this.state = 2; this.at0 = this.t;
+        lines(rear - dir * 4, c.y, { n: 9, dir: trail, len: 70, spread: 18, life: 0.4 });
+        for (const u of [-0.5, -0.36, -0.2]) puff(c.x + dir * c.w * u, c.y + c.h / 2 + 4, { size: rnd(8, 12), n: 4, vx: -dir * rnd(10, 30), vy: -8, life: rnd(0.7, 1) });
+        puff(front + dir * 8, c.y + 10, { size: 7, n: 3, vx: dir * 20, life: 0.6 });
+        shards(rear, c.y + 12, { n: 4, size: 4, dir: trail + dir * 0.5, arc: 1.6 });
+        ticks(c.x + dir * 30, c.y + c.h / 2 + 12, { dir: dir > 0 ? 0.5 : Math.PI - 0.5, n: 2, r: 4, len: 16 });
+        if (dir > 0) {
+          sfx('zuza', c.x - 34, c.y - 58, { size: 124, rot: -0.1, ...dotted() });
+        } else {
+          // Keep the landing lettering away from the stars directly above.
+          const end = at(this, 1, .5);
+          if (end.x - scrollX + 104 < innerWidth) {
+            sfx('zuza', end.x + 54, end.y, { size: 88, rot: 0.1, ...dotted() });
+          }
+        }
+        wob(front + dir * 6, c.y, { dir });
+      }
+    }
     else if (this.state === 2 && this.t - this.at0 > (+this.getAttribute('duration') || 2.6)) this.hide();
-    else if (this.state === 3 && (sc < 0.03 || fx.calm)) { this.state = 0; this.toast.classList.remove('on'); this.toast.style.transform = ''; }
+    else if (this.state === 3 && (sc < 0.03 || fx.calm)) {
+      this.state = 0;
+      this.toast.classList.remove('on');
+      this.toast.style.transform = '';
+      if (this.hasAttribute('hide-when-closed')) this.hidden = true;
+    }
   }
 }
 fx.define('sakuga-toast', SakugaToast);
