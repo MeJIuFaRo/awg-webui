@@ -18,9 +18,9 @@ class SakugaProgress extends fx.Base {
   static observedAttributes = ['value', 'label'];
   static css = `
     :host { display: block; width: var(--sk-progress-width, 280px); max-width: 100%; }
-    :host([data-speed-progress]) canvas.back { top:-10px; left:-12px; width:calc(100% + 24px); height:calc(100% + 10px); }
+    :host([data-speed-progress]) canvas.back, :host([data-local-progress]) canvas.back { top:-10px; left:-12px; width:calc(100% + 24px); height:calc(100% + 10px); }
     @media (prefers-reduced-motion: reduce) {
-      :host([data-speed-progress]) canvas.back { display:none; }
+      :host([data-speed-progress]) canvas.back, :host([data-local-progress]) canvas.back { display:none; }
     }
     .prog { position: relative; padding-top: 70px; }
     :host([demo]) .prog { cursor: pointer; }
@@ -69,7 +69,7 @@ class SakugaProgress extends fx.Base {
   connectedCallback() {
     super.connectedCallback();
     if (!this.ready || this.layer) return;
-    if (this.hasAttribute('data-speed-progress')) {
+    if (this.hasAttribute('data-speed-progress') || this.hasAttribute('data-local-progress')) {
       this.local = this.back = spareLayers.pop() || this.backLayer();
       this.root.prepend(this.back.c);
     } else {

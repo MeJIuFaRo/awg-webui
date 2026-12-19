@@ -4,6 +4,7 @@
   'use strict';
   const i18n = window.AWGI18n;
   const messages = new Map([
+    ['Выполняется обновление панели','A panel update is in progress'],
     ['Не удалось применить уровни логирования','Could not apply the logging levels'],
     // Access, accounts and clients
     ['Недопустимый источник запроса','Invalid request origin'],

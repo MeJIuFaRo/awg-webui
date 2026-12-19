@@ -276,6 +276,7 @@ services:
       - agentrun:/run/agent:ro
       - dnsrun:/run/dns:ro
       - eventrun:/run/events:ro
+      - /run/awg-webui-update:/run/awg-webui-update:ro
     healthcheck:
       test: ["CMD", "/app", "check-web"]
       start_period: 15s

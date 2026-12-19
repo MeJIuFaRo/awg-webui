@@ -113,7 +113,7 @@
   // shadow buttons participate. The vendor button and toggle own their hits.
   function control(e) {
     const path=e.composedPath();
-    if (path.some(n=>n.matches?.('sakuga-toggle,sakuga-button,sakuga-stepper,sakuga-hold-button,sakuga-dial,sakuga-tabs,sakuga-dropzone,sakuga-tooltip,sakuga-checkbox,sakuga-input,sakuga-slider,sakuga-accordion,sakuga-select,sakuga-copy,.peer-menu-trigger'))) return;
+    if (path.some(n=>n.matches?.('sakuga-toggle,sakuga-button,sakuga-stepper,sakuga-hold-button,sakuga-dial,sakuga-tabs,sakuga-dropzone,sakuga-tooltip,sakuga-checkbox,sakuga-input,sakuga-slider,sakuga-accordion,sakuga-select,sakuga-copy,.peer-menu-trigger,.github-star'))) return;
     const el=path.find(n=>n.matches?.('button,a[href]'));
     if (!el || el.disabled || el.matches('.handle,.profile-qr-action')) return;
     return el;
@@ -183,7 +183,7 @@
     },{k:540,damping:19});
     if (group) selectTab(el,group);
     else if (critical || action==='close-modal' || action==='rotate-client') accent(el,'cut');
-    else if (action==='refresh' || action==='refresh-all' || el.id==='theme' || action==='restart') {
+    else if (action==='refresh' || action==='refresh-all' || action==='check-updates' || el.id==='theme' || action==='restart') {
       const icon=el.querySelector('svg')||el;
       spring(icon,x=>{icon.style.rotate=(-135*x)+'deg';},{k:270,damping:20});
       accent(el);
@@ -245,5 +245,5 @@
       fx.later(250,()=>node.remove());
     });
   }
-  window.AWGMotion={enter,openDialog,profile,result,notice};
+  window.AWGMotion={enter,openDialog,profile,result,notice,updateDialog:open=>lift(canvas,open || dialog.open)};
 })();

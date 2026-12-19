@@ -283,23 +283,7 @@ func (s *webServer) registerBackup(mux *http.ServeMux, agent, dns *http.Client) 
 			}
 			defer s.configMu.Unlock()
 			// A slow upload must not outlive the requesting admin's session.
-			c, err := r.Cookie(cookieName)
-			if err != nil {
-				failure(w, 401, "Войдите заново")
-				return
-			}
-			s.Lock()
-			session := s.sessions[c.Value]
-			s.Unlock()
-			actor := currentAccount(r)
-			live, err := loadAccounts(s.authDir)
-			if err != nil {
-				failure(w, 503, "Недоступны учётные записи")
-				return
-			}
-			user, ok := live.lookup(actor.ID)
-			if !ok || user.Role != administrator || session.id != actor.ID || !time.Now().Before(session.expires) || user.version() != session.version {
-				failure(w, 401, "Войдите заново")
+			if !s.liveAdministrator(w, r) {
 				return
 			}
 			if r.Header.Get("X-Restore-Accounts") != "true" {

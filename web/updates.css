@@ -1,0 +1,114 @@
+/* Keep the same actions within reach when the sidebar gives way to bottom navigation. */
+/* Reserve space below the stars, reducing gaps first in short or zoomed windows. */
+.sidebar .nav-caption { margin-top:clamp(14px,calc(var(--ui-height) - 696px),56px) }
+.sidebar .navigation a { height:clamp(34px,calc(var(--ui-height) * .085 - 17px),45px) }
+.sidebar-bottom {
+  --notice-room:clamp(0px,calc((var(--ui-height) - 620px) * .4),96px);
+  padding-top:8px;
+  margin-bottom:var(--notice-room);
+}
+.sidebar-bottom:has(#update-notice:not([hidden])) { margin-bottom:0; }
+.project-actions {
+  display:grid;grid-template-columns:minmax(0,1fr);gap:14px;
+  margin-top:17px;padding-top:16px;border-top:1px solid var(--line)
+}
+.project-actions button {
+  width:100%;padding:7px;line-height:1.35;overflow-wrap:anywhere;
+  border:1px solid color-mix(in srgb,var(--purple) 18%,transparent)
+}
+.project-actions button:hover {border-color:var(--purple)}
+.project-actions button svg {flex:none}
+.project-actions button[data-available]::after,.mobile-nav [data-available]::after {
+  content:"";width:8px;height:8px;flex:none;border-radius:50%;
+  background:var(--sk-acc);box-shadow:0 0 0 2px var(--surface)
+}
+.mobile-nav [data-available] {position:relative}
+.mobile-nav [data-available]::after {position:absolute;top:3px;left:calc(50% + 8px)}
+.github-star {
+  display:flex;align-items:center;justify-content:center;gap:7px;
+  min-height:42px;padding:5px 8px;border-radius:11px;overflow:clip;
+  overflow-clip-margin:42px;
+  font:800 12px/1.3 var(--font-heading);color:var(--ink)
+}
+.github-star:hover,.github-star:focus-visible {background:var(--surface-alt);color:var(--purple)}
+.github-star sakuga-star-rating {
+  --sk-card:var(--surface);--sk-ink:var(--purple);
+  --sk-soft:var(--sk-acc)
+}
+#settings-updates .project-actions {display:none}
+#updates-version {border-top:1px solid var(--line)}
+#updates-auto {margin-top:14px;overflow-wrap:anywhere}
+#settings-updates p {
+  margin:4px 0 0 38px;overflow-wrap:anywhere;
+  font:500 11px/1.5 var(--font-body);
+  color:color-mix(in srgb,var(--muted),var(--ink) 32%)
+}
+#settings-updates #updates-checked {color:var(--purple)}
+#updates-checked:empty {display:none}
+
+#update-notice {
+  display:flex;align-items:flex-end;position:relative;z-index:1;
+  width:100%;height:auto;min-width:0;
+  min-height:max(0px,calc(var(--notice-room,0px) - 14px));
+  scroll-margin-bottom:20px;
+  overflow:clip;overflow-clip-margin:9px;
+  --sk-pri:var(--green-soft);--sk-on-pri:var(--green);
+  --sk-sh:3px 4px 0 var(--sk-soft)
+}
+#update-notice[hidden] { display:none; }
+#update-notice::part(toast) {
+  position:relative;bottom:auto;width:100%;min-width:0;
+  white-space:normal;overflow-wrap:anywhere;gap:6px;padding:9px 8px;
+  font:650 12px/1.4 var(--font-body)
+}
+#update-notice::part(close) {font:800 15px/1 var(--font-heading)}
+
+#update-dialog {
+  width:min(430px,calc(var(--ui-width,100vw) - 44px));
+  max-width:none;max-height:none;overflow:visible;
+  background:transparent;padding:0;border:0;color:var(--ink)
+}
+#update-dialog::backdrop {background:rgba(25,21,35,.52)}
+#update-dialog sakuga-dialog {
+  --sk-card:var(--surface);--sk-ink:var(--ink);
+  text-align:center;overflow-wrap:anywhere;font:500 13px/1.55 var(--font-body)
+}
+#update-title {font:850 21px/1.25 var(--font-heading);margin:0;outline:none}
+#update-versions {
+  color:var(--purple);background:var(--purple-soft);border-radius:8px;
+  display:inline-block;padding:6px 12px;margin:14px 0 0;
+  font:750 14px/1.35 var(--font-body);font-variant-numeric:tabular-nums
+}
+#update-phase {margin:14px 0 0}
+#update-release {
+  margin-top:12px;min-height:32px;display:inline-flex;align-items:center;white-space:normal;
+  font:700 13px/1.35 var(--font-heading);color:var(--purple)
+}
+#update-release:hover {text-decoration:underline}
+#update-dialog .form-actions {margin-top:18px;justify-content:center}
+#update-dialog .button {min-width:0;flex:1;padding:8px 10px;overflow-wrap:anywhere}
+#update-progress {
+  --sk-progress-width:min(280px,100%);--sk-fill:var(--purple);
+  margin:10px auto 0;overflow:clip;overflow-clip-margin:12px
+}
+#update-progress::part(progress) {padding:96px 0 5px}
+#update-progress::part(bar) {height:24px;border-width:2px}
+#update-progress::part(label) {
+  margin:46px auto 0;padding:2px 9px;border-width:2px;box-shadow:3px 3px 0 var(--sk-fill);
+  font:800 13px/1.2 var(--font-body);font-variant-numeric:tabular-nums
+}
+@container awg-ui (max-width:850px) {
+  #settings-updates .project-actions {display:grid}
+  #update-notice {scroll-margin-bottom:calc(85px + env(safe-area-inset-bottom))}
+}
+@container awg-ui (max-width:320px) {
+  #settings-updates p {margin-left:0}
+  .github-star {flex-wrap:wrap}
+  #update-dialog .form-actions {flex-direction:column;align-items:stretch}
+  #update-title {font-size:17px}
+}
+@media (prefers-reduced-motion: reduce) {
+  #update-notice::part(toast) {transform:none!important}
+  #update-progress::part(progress) {padding-top:0}
+  #update-progress::part(label) {margin-top:8px;transform:none!important}
+}

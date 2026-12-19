@@ -9,6 +9,7 @@ const view = $('#view'), modal = $('#modal');
 const motion = window.AWGMotion;
 const state = {account:null,status:null,dns:null,page:'overview',dnsTab:'lists',timer:null,search:'',busy:null,client:null};
 const {tr,locale} = window.AWGI18n;
+const updates = AWGUpdates.create({api,toast,reportError,when});
 const titles = {
   get overview(){return tr('Обзор','Overview');},
   get clients(){return tr('Клиенты','Clients');},
@@ -85,6 +86,7 @@ function applyLanguage(value) {
   if(!AWGI18n.select(value))return;
   const restoreFocus=field && document.activeElement===field;
   translateShell();
+  updates.localize();
   if(!$('#login').hidden) {
     translateLogin();
     return;
@@ -127,7 +129,7 @@ const isAdmin = () => state.account?.role === 'administrator';
 const sessionChannel = 'BroadcastChannel' in window ? new BroadcastChannel('awg-session') : null;
 let requests = new AbortController();
 
-function toast(message,error=false){const n=document.createElement('div');n.className=`toast${error?' error':''}`;n.textContent=message;$('#toasts').append(n);motion.notice(n,error);}
+function toast(message,error=false){updates.dismissNotice();const n=document.createElement('div');n.className=`toast${error?' error':''}`;n.textContent=message;$('#toasts').append(n);motion.notice(n,error);}
 function reportError(error){if(error.name!=='AbortError')toast(error.message,true);}
 // A sign-in error can remain visible while the user changes languages.
 function localizedError(describe) {
@@ -135,7 +137,7 @@ function localizedError(describe) {
 }
 async function api(path,method='GET',body,scope){
   if (!isAdmin() && (path.startsWith('/dns') || path.startsWith('/backup') || path.startsWith('/accounts') ||
-      path.startsWith('/settings/') || path.startsWith('/time/') ||
+      path.startsWith('/settings/') || path.startsWith('/time/') || path.startsWith('/updates') ||
       path === '/restart' || (path === '/warp' && method !== 'GET'))) {
     throw new Error(tr('Недостаточно прав','Insufficient permissions'));
   }
@@ -152,7 +154,12 @@ async function api(path,method='GET',body,scope){
     showLogin(state.account?()=>tr('Сессия завершена. Войдите снова.','Your session has ended. Sign in again.'):undefined);
     signal.throwIfAborted();
   }
-  if(!response.ok)throw localizedError(()=>typeof data.error==='string'?AWGI18n.error(data.error):tr(`Ошибка сервера (${response.status})`,`Server error (${response.status})`));
+  if(!response.ok){
+    if(path.startsWith('/updates')){
+      throw Object.assign(localizedError(()=>AWGUpdates.error(data.error)),{code:data.error});
+    }
+    throw localizedError(()=>typeof data.error==='string'?AWGI18n.error(data.error):tr(`Ошибка сервера (${response.status})`,`Server error (${response.status})`));
+  }
   return data;
 }
 function bytes(n,perSecond=false){
@@ -216,6 +223,7 @@ function clearSession(){
   clockVersion++;
   AWGClock.reset();
   requests.abort();
+  updates.stop();
   requests = new AbortController();
   if(state.account)history.replaceState(null,'','#overview');
   statusVersion++;
@@ -287,10 +295,11 @@ async function start(account){
     for(const el of $$(adminLinks))el.hidden=!isAdmin();
     $('#loading').hidden=true;
     $('#app').hidden=false;
+    updates.start(isAdmin());
     updateChrome();
     navigate();
     state.timer=setInterval(poll,6000);
-    clockTimer=setInterval(refreshClock,60000);
+    clockTimer=setInterval(()=>{refreshClock();updates.refresh();},60000);
   }catch(err){if(err.name!=='AbortError')showLogin(err.describe ?? (()=>err.message));}
 }
 // All tabs share the same cookie. Re-read the identity instead of trusting a message payload.
@@ -1006,6 +1015,7 @@ function setupDNSAction(el){
 
 function dnsFeedback(el,text,error=false){
   if(!el?.isConnected)return;
+  updates.dismissNotice();
   for(const other of $$('sakuga-toast.dns-action'))if(other!==el)other.hide();
   el.toggleAttribute('data-error',error);
   $('.ic svg',el.shadowRoot).style.display=error?'none':'';
@@ -1418,6 +1428,7 @@ function renderSettings({localize=false}={}){
       <section class="card panel settings-card">
         <div class="panel-head"><div><h2>${tr('О панели','About')}</h2><p>${tr('Состояние и версия','Status and version')}</p></div><span class="server-badge"><span class="status-dot good"></span> AWG</span></div>
         <div class="detail-list" id="about-settings"></div>
+        <div id="settings-updates"></div>
       </section>
     </div>`;
   if(speed){
@@ -1435,6 +1446,7 @@ function renderSettings({localize=false}={}){
   $('[data-action="change-password"]').addEventListener('click',()=>editPassword(state.account));
   $('#account-language').addEventListener('change',chooseLanguage);
   AWGEvents.settings(eventContext());
+  updates.settings();
   if(isAdmin()){
     $('[data-action="create-account"]').addEventListener('click',createAccount);
     loadAccounts();
@@ -1462,7 +1474,7 @@ function updateSettings(){
     <div class="detail-row"><span>${tr('Внешний сертификат','Public certificate')}</span><strong>${esc(certificate)}</strong></div>
     <div class="detail-row"><span>${tr('Срок внешнего сертификата','Public certificate expiry')}</span><strong>${when(s.expires)}</strong></div>`;
   $('#about-settings').innerHTML=`
-    <div class="detail-row"><span>${tr('Версия','Version')}</span><strong>${esc(s.version||'—')}</strong></div>
+    <div class="detail-row"><span>${tr('Версия AmneziaWG','AmneziaWG version')}</span><strong>${esc(s.version||'—')}</strong></div>
     <div class="detail-row"><span>${tr('Время работы','Uptime')}</span><strong>${duration(s.uptime)}</strong></div>
     <div class="detail-row"><span>${tr('Статус','Status')}</span><strong class="${s.healthy?'good-text':''}">${s.healthy?tr('Работает','Operational'):tr('Недоступен','Unavailable')}</strong></div>`;
 }
