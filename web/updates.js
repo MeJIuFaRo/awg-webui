@@ -47,7 +47,7 @@
   async function readProgress(id) {
     if (!validID(id)) throw new Error('Invalid job ID');
     const response = await fetch('/update-progress/' + id, {
-      credentials:'omit', cache:'no-store', redirect:'error', signal:AbortSignal.timeout(8000)
+      credentials:'omit', cache:'no-store', redirect:'error', signal:AbortSignal.timeout(3500)
     });
     if (response.status === 404) return null;
     if (!response.ok) throw new Error('Progress unavailable');
@@ -66,7 +66,8 @@
     const actions = [sidebar,mobile];
     let pendingStar = null;
     let admin = false, status, busy = '', request = 0;
-    let offer, job, opener, watching = '', failures = 0;
+    let offer, job, opener, watching = '', reconnecting = false, missingSince;
+    let nextPoll, elapsedTimer, startedAt, reloadTimer;
 
     function sync() {
       const available = !watching && status?.available && !status.error && validTag(status.latest);
@@ -165,13 +166,18 @@
       open();
     }
 
+    function showElapsed() {
+      const seconds = Math.floor((performance.now() - startedAt) / 1000);
+      versions.textContent = tr('Прошло ' + seconds + ' с', 'Elapsed ' + seconds + ' s');
+    }
+
     function showProgress() {
       const done = job && terminal(job.phase), success = job?.phase === 'done';
       title.textContent = !done ? tr('Обновление панели','Updating the panel')
         : success ? tr('Обновление завершено','Update complete')
         : job.phase === 'manual' ? tr('Ручное обновление','Manual update') : tr('Обновление не установлено','Update not installed');
-      versions.hidden = true;
-      versions.textContent = '';
+      versions.hidden = !!done;
+      if (!done) showElapsed();
       install.hidden = true;
       cancel.hidden = !!done;
       cancel.disabled = false;
@@ -182,7 +188,8 @@
       bar.hidden = !job || !!done && !success;
       bar.setAttribute('label',tr('Ход обновления','Update progress'));
       if (!bar.hidden) bar.set(success ? 1 : Math.min(job.percent,99) / 100, true);
-      const message = failures ? tr('Нет связи с сервером. Пробуем подключиться снова…','Connection lost. Reconnecting…')
+      const message = reconnecting ? tr('Нет связи с сервером. Пробуем подключиться снова…','Connection lost. Reconnecting…')
+        : success ? phaseText(job) + tr(' Обновляем страницу…',' Reloading the page…')
         : job ? phaseText(job) : tr('Запрашиваем ход обновления…','Retrieving update progress…');
       if (phase.textContent !== message) phase.textContent = message;
       if (done && dialog.open) finish.focus({preventScroll:true});
@@ -190,60 +197,84 @@
 
     function stopWatching() {
       watching = '';
+      clearInterval(elapsedTimer);
+      versions.hidden = true;
       try { sessionStorage.removeItem(jobKey); } catch {}
       sync();
     }
 
+    // Only interrupt a pending delay. Never overlap two reads of the same job.
+    function resumePoll() {
+      if (!watching || nextPoll == null || document.hidden) return;
+      clearTimeout(nextPoll);
+      poll(watching);
+    }
+
+    function reloadPanel() {
+      clearTimeout(reloadTimer);
+      location.reload();
+    }
+
     async function poll(id) {
+      nextPoll = null;
+      let next;
       try {
-        const next = await readProgress(id);
-        if (id !== watching) return;
-        // A restart can briefly return 404. A later installation can also
-        // permanently replace this job, so never lock the controls forever.
-        if (!next && failures >= 9) {
-          job = null;
-          stopWatching();
-          if (dialog.open) {
-            title.textContent = tr('Статус недоступен','Status unavailable');
-            phase.textContent = tr('Обновите страницу и проверьте версию панели.',
-              'Reload the page and check the panel version.');
-            cancel.hidden = bar.hidden = true;
-            finish.hidden = false;
-            finish.focus();
-          }
-          return;
-        }
-        if (!next || job && next.version !== job.version) throw new Error('Progress unavailable');
-        failures = 0;
-        job = next;
+        next = await readProgress(id);
       } catch {
-        if (id !== watching) return;
-        failures++;
+        // A timeout or a gateway error says nothing about whether the job exists.
       }
-      showProgress();
-      if (job && terminal(job.phase)) {
+      if (id !== watching) return;
+      // Allow the full Compose restart window even after restoring only an ID.
+      // Extra polls on focus or reconnection must not shorten that window.
+      const now = performance.now();
+      if (next === null) missingSince ??= now;
+      else missingSince = undefined;
+      if (missingSince !== undefined && now - missingSince >= 240000) {
+        job = null;
+        stopWatching();
+        if (dialog.open) {
+          title.textContent = tr('Статус недоступен','Status unavailable');
+          phase.textContent = tr('Обновите страницу и проверьте версию панели.',
+            'Reload the page and check the panel version.');
+          cancel.hidden = bar.hidden = true;
+          finish.hidden = false;
+          finish.focus();
+        }
+        return;
+      }
+      reconnecting = !next || (!!job && next.version !== job.version);
+      if (!reconnecting) job = next;
+      if (!reconnecting && terminal(job.phase)) {
         if (job.phase === 'done') {
           status = {...status,current:job.version,latest:job.version,available:false,error:'',job};
+          // Leave time for the 100% effect, even when the previous session expired.
+          reloadTimer = setTimeout(reloadPanel, 1800);
         }
         stopWatching();
+        showProgress();
         if (!dialog.open) open(false);
         return;
       }
-      setTimeout(() => poll(id), Math.min(15000, 1200 * 2 ** Math.min(failures,4)));
+      // web and edge both restart. Keep the retry interval short and bounded.
+      nextPoll = setTimeout(() => poll(id), reconnecting ? 2000 : 1200);
+      showProgress();
     }
 
     function follow(id,initial) {
       if (watching || !validID(id)) return;
       watching = id;
-      failures = 0;
+      missingSince = undefined;
+      reconnecting = false;
+      startedAt = performance.now();
+      elapsedTimer = setInterval(showElapsed, 1000);
       offer = null;
       job = initial;
       try { sessionStorage.setItem(jobKey,id); } catch {}
+      poll(id);
       bar.reset();
       showProgress();
       sync();
       open(false);
-      poll(id);
     }
 
     async function refresh(mode='load', automatic) {
@@ -358,7 +389,11 @@
     }
     cancel.addEventListener('click', close);
     install.addEventListener('click',confirmInstall);
-    finish.addEventListener('click',()=>location.reload());
+    finish.addEventListener('click', reloadPanel);
+    window.addEventListener('online', resumePoll);
+    window.addEventListener('focus', resumePoll);
+    window.addEventListener('pageshow', resumePoll);
+    document.addEventListener('visibilitychange', resumePoll);
     dialog.addEventListener('cancel',e=>{
       e.preventDefault();
       if (busy !== 'install') close();
