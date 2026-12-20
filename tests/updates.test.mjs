@@ -40,30 +40,39 @@ function panel(saved, fx) {
   github.href = repository;
   $('#update-notice').shadowRoot = new Element();
   $('#update-dialog').querySelector('sakuga-dialog').open = () => {};
-  const requests = [], pending = [], timers = [], errors = [], window = {SakugaFX:fx};
+  const requests = [], pending = [], timers = [], errors = [], window = new EventTarget();
+  window.SakugaFX = fx;
+  const intervals = new Set();
+  const tick = () => timers.shift()?.fn();
   const storage = new Map(saved ? [['awg-update-job',saved]] : []);
   const request = (path,method,body) => new Promise((resolve,reject) => {
     requests.push({path,method,body,resolve,reject});
   });
-  let reloads = 0;
+  let reloads = 0, now = 0;
   runInNewContext(source,{
+    performance:{now:()=>now},
     window,document,AbortSignal,AWGFields:{bind(){}},AWGMotion:{updateDialog(){}},
     AWGI18n:{tr:(ru,en)=>en},location:{reload(){reloads++;}},
     sessionStorage:{getItem:key=>storage.get(key),setItem:(key,v)=>storage.set(key,v),removeItem:key=>storage.delete(key)},
-    setTimeout:fn=>timers.push(fn),
-    fetch:(path,options)=>new Promise(resolve=>pending.push({path,options,resolve}))
+    setTimeout(fn,delay) { const timer={fn,delay}; timers.push(timer); return timer; },
+    clearTimeout(timer) { const i=timers.indexOf(timer); if(i>=0) timers.splice(i,1); },
+    setInterval(fn) { intervals.add(fn); return fn; },
+    clearInterval(fn) { intervals.delete(fn); },
+    fetch:(path,options)=>new Promise((resolve,reject)=>pending.push({path,options,resolve,reject}))
   });
   const updates = window.AWGUpdates.create({api:request,toast(){},reportError:e=>errors.push(e),when:String});
-  return {updates,$,button,github,requests,pending,storage,errors,get reloads(){return reloads;},
+  return {updates,$,button,github,requests,pending,storage,errors,window,document,timers,intervals,tick,get reloads(){return reloads;},
+    advanceTime(ms) {now+=ms;},
     async reply(data) {requests.at(-1).resolve(data); await settle();},
-    async progress(data) {
+    async progress(data,advance=true) {
       const current = pending.shift();
       assert.equal(current.path,'/update-progress/'+task.id);
       assert.equal(current.options.credentials,'omit');
       assert.equal(current.options.cache,'no-store');
-      current.resolve(data ? {ok:true,json:async()=>data} : {ok:false,status:404});
+      if (data instanceof Error) current.reject(data);
+      else current.resolve(data ? {ok:true,json:async()=>data} : {ok:false,status:404});
       await settle();
-      timers.shift()?.();
+      if (advance) tick();
     }
   };
 }
@@ -202,12 +211,63 @@ test('one confirmed installation survives a restart and does not report success 
   await ui.progress({...task,phase:'health',percent:100});
   assert.ok(ui.$('#update-progress').value < 1);
   assert.equal(ui.$('#update-finish').hidden,true);
-  await ui.progress({...task,phase:'done',percent:100});
+  await ui.progress({...task,phase:'done',percent:100},false);
   assert.equal(ui.$('#update-progress').value,1);
   assert.equal(ui.$('#update-finish').hidden,false);
   assert.equal(ui.storage.size + ui.pending.length,0);
   ui.$('#update-finish').click();
+  ui.tick();
   assert.equal(ui.reloads,1);
+});
+
+test('a long restart followed by a transient 404 recovers and reloads once without another install', async () => {
+  const ui = panel(task.id);
+  await ui.progress({...task,phase:'apply',percent:65});
+  for (let i=0;i<10;i++) await ui.progress(new Error('connection reset'));
+  await ui.progress(null,false);
+  assert.equal(ui.storage.get('awg-update-job'),task.id);
+  assert.ok(ui.timers[0].delay <= 2500);
+  assert.equal(ui.$('#update-progress').value,.65);
+  assert.equal(ui.reloads,0);
+  ui.updates.stop(); // The previous session expired while web restarted.
+  ui.window.dispatchEvent(new Event('online'));
+  ui.document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(ui.pending.length,1);
+  assert.equal(ui.timers.length,0);
+  await ui.progress({...task,phase:'health',percent:90},false);
+  assert.equal(ui.$('#update-progress').value,.9);
+  ui.document.dispatchEvent(new Event('visibilitychange'));
+  assert.equal(ui.pending.length,1);
+  assert.equal(ui.reloads,0);
+  await ui.progress({...task,phase:'done',percent:100},false);
+  assert.equal(ui.$('#update-progress').value,1);
+  assert.equal(ui.storage.size + ui.intervals.size,0);
+  assert.equal(ui.reloads,0);
+  ui.tick();
+  ui.window.dispatchEvent(new Event('online'));
+  assert.equal(ui.reloads,1);
+  assert.equal(ui.requests.length + ui.pending.length + ui.timers.length,0);
+});
+
+test('a failed update never reloads automatically', async () => {
+  for (const phase of ['failed','rolled_back','manual']) {
+    const ui = panel(task.id);
+    await ui.progress({...task,phase,percent:100});
+    assert.equal(ui.reloads,0);
+    assert.equal(ui.timers.length + ui.intervals.size + ui.storage.size,0);
+  }
+});
+
+test('temporary 404s during a confirmed restart preserve the last real percent', async () => {
+  const ui = panel(task.id);
+  await ui.progress({...task,phase:'apply',percent:65});
+  for (let i=0;i<15;i++) await ui.progress(null);
+  assert.equal(ui.$('#update-progress').value,.65);
+  assert.equal(ui.intervals.size,1);
+  assert.equal(ui.reloads,0);
+  await ui.progress({...task,phase:'done',percent:100});
+  assert.equal(ui.reloads,1);
+  assert.equal(ui.intervals.size,0);
 });
 
 test('resume validates the ID, ignores mismatched results and reports rollback without a success animation', async () => {
@@ -221,9 +281,25 @@ test('resume validates the ID, ignores mismatched results and reports rollback w
   assert.equal(ui.requests.length + ui.storage.size + ui.pending.length,0);
 });
 
+test('a saved job survives 404s and repeated focus events throughout the Compose restart window', async () => {
+  const ui = panel(task.id);
+  for (let i=0;i<15;i++) {
+    await ui.progress(null,false);
+    ui.window.dispatchEvent(new Event('focus'));
+    assert.equal(ui.pending.length,1);
+  }
+  ui.advanceTime(239999);
+  await ui.progress(null);
+  assert.equal(ui.storage.get('awg-update-job'),task.id);
+  await ui.progress({...task,phase:'done',percent:100});
+  assert.equal(ui.reloads,1);
+});
+
 test('an expired job cannot permanently disable future checks', async () => {
   const ui = panel(task.id);
-  for (let i=0;i<10;i++) await ui.progress(null);
+  await ui.progress(null);
+  ui.advanceTime(240000);
+  await ui.progress(null);
   assert.equal(ui.pending.length + ui.storage.size,0);
   assert.match(ui.$('#update-title').textContent,/unavailable/);
   assert.equal(ui.$('#update-finish').hidden,false);
