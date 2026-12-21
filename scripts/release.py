@@ -13,6 +13,7 @@ import tempfile
 
 MANIFEST = "deploy/release.json"
 IMAGE = "mejiufaro/awg-webui"
+UNBOUND_IMAGE = "mvance/unbound:1.22.0"
 SERVICES = {
     "web": "web", "events": "web", "awg": "awg", "warp": "warp", "edge": "edge",
     "updater": "updater",
@@ -80,8 +81,10 @@ def release_compose(compose):
     for service, role in SERVICES.items():
         if services[service].get("image") != images[role]:
             raise ValueError(f"Unexpected image for {service}")
-    if not re.fullmatch(rf"mvance/unbound:[^@]+@{DIGEST}", services["unbound"].get("image", "")):
-        raise ValueError("Expected a digest-pinned Unbound image")
+    # The published file itself must carry the tag, independent of the host environment.
+    unbound_line = rf"(?m)^    image: +{re.escape(UNBOUND_IMAGE)}[ \t]*(?:#.*)?\r?$"
+    if services["unbound"].get("image") != UNBOUND_IMAGE or len(re.findall(unbound_line, text)) != 1:
+        raise ValueError("Expected mvance/unbound:1.22.0 without a digest")
     return compose
 
 
