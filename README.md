@@ -29,9 +29,27 @@
 
 ### 1. Подготовьте файлы
 
+Выберите один из двух способов. В обоих случаях Docker Compose загрузит готовые образы из Docker Hub.
+
+#### Через Git
+
+На сервере с установленным Git клонируйте репозиторий и создайте `.env` из шаблона.
+
+```sh
+git clone https://github.com/MeJIuFaRo/awg-webui.git
+cd awg-webui
+test -e .env || install -m 600 config/.env.example .env
+```
+
+Новый файл `.env` будет доступен только владельцу. Если файл уже существует, команда оставит его без изменений. Все дальнейшие команды выполняйте из каталога `awg-webui`.
+
+#### Без Git
+
 В пустой каталог скачайте [docker-compose.yaml](https://github.com/MeJIuFaRo/awg-webui/releases/download/v0.9.0/docker-compose.yaml) и [env.example](https://github.com/MeJIuFaRo/awg-webui/releases/download/v0.9.0/env.example). Переименуйте шаблон в `.env` и выполните `chmod 600 .env`. Храните рабочий `.env` на сервере.
 
-В Compose из релиза v0.9.0 четыре образа `mejiufaro` используют тег `:latest`, а DNS-резолвер — `mvance/unbound:1.22.0`.
+#### Выбор версии
+
+По умолчанию четыре образа `mejiufaro` используют тег `:latest`, а DNS-резолвер — `mvance/unbound:1.22.0`.
 
 <details>
 <summary>Как закрепить версию или собрать проект из исходников</summary>
