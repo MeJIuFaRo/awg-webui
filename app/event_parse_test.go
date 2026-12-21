@@ -46,6 +46,18 @@ func TestParseEventLevels(t *testing.T) {
 		{"events", 28, "disk almost full", "WARNING", "disk almost full"},
 		{"events", 26, "database unexpectedly closed", "ERROR", "database unexpectedly closed"},
 		{"events", 30, "panel address discovered", "INFO", "panel address discovered"},
+		{"updater", 27, "DEBUG Update phase=queued", "DEBUG", "Update phase=queued"},
+		{"updater", 27, "INFO Update phase=verify", "INFO", "Update phase=verify"},
+		{"updater", 27, "INFO Update phase=pull", "INFO", "Update phase=pull"},
+		{"updater", 27, "INFO Update phase=apply", "INFO", "Update phase=apply"},
+		{"updater", 27, "INFO Update phase=health", "INFO", "Update phase=health"},
+		{"updater", 27, "WARNING Update phase=rollback", "WARNING", "Update phase=rollback"},
+		{"updater", 27, "WARNING Update phase=rolled_back", "WARNING", "Update phase=rolled_back"},
+		{"updater", 27, "INFO Update phase=done", "INFO", "Update phase=done"},
+		{"updater", 27, "ERROR Update phase=failed", "ERROR", "Update phase=failed"},
+		{"updater", 27, "ERROR Update phase=manual", "ERROR", "Update phase=manual"},
+		{"updater", 27, "INFO Update phase=ready", "INFO", "Update phase=ready"},
+		{"updater", 27, "WARNING Update phase=rejected", "WARNING", "Update phase=rejected"},
 	}
 	for i, tc := range tests {
 		t.Run(fmt.Sprintf("%s/%d", tc.service, i), func(t *testing.T) {
@@ -57,6 +69,21 @@ func TestParseEventLevels(t *testing.T) {
 				t.Errorf("got time %d, want %d", e.Time, want)
 			}
 		})
+	}
+}
+
+func TestParseEventRejectsUnexpectedUpdaterOutput(t *testing.T) {
+	for _, message := range []string{
+		"INFO Update phase=unknown",
+		"INFO Update phase=verify discard-this",
+		"INFO Update phase=verify\nINFO registry details discard-this",
+		"ERROR Command failed: discard-this",
+		"discard-this",
+		`{"level":"info","msg":"Update phase=verify","environment":"discard-this"}`,
+	} {
+		if e, ok := parseEvent(eventPacket(27, "awg-ui-updater", message), eventParseNow); ok {
+			t.Errorf("unexpected updater event %#v", e)
+		}
 	}
 }
 
@@ -101,6 +128,7 @@ func TestParseEventRejectsInvalidPacket(t *testing.T) {
 		"<30>1 2026-12-15T10:59:58Z docker-host awg-ui-awg 123 awg-ui-web - started",
 		string(eventPacket(30, "awg-ui-awg-copy", "started")),
 		string(eventPacket(30, "awg-ui-AWG", "started")),
+		string(eventPacket(30, "awg-ui-updater-copy", "started")),
 		string(eventPacket(30, "awg", "started")),
 		"<30>1 2026-12-15T10:59:58Z docker-host spoof 123 awg-ui-awg - started",
 	} {

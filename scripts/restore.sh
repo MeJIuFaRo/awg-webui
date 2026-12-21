@@ -32,6 +32,27 @@ def docker_output(*args):
     return subprocess.check_output((*DOCKER, *args), text=True).strip()
 
 
+@contextmanager
+def update_lock(root_fd):
+    try:
+        volume = os.open("awg-webui_update-run", DIRECTORY, dir_fd=root_fd)
+    except FileNotFoundError:
+        yield  # Fresh restores and older deployments have no updater volume.
+        return
+    try:
+        lock = os.open("_data", DIRECTORY, dir_fd=volume)
+    finally:
+        os.close(volume)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("An update or panel write is in progress. Try again after it completes.") from error
+        yield
+    finally:
+        os.close(lock)
+
+
 def validated_members(archive):
     members = {}
     for member in archive:
@@ -176,7 +197,8 @@ try:
     lock = os.open(volume_root, DIRECTORY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        restore(Path(sys.argv[1]), volume_root, lock)
+        with update_lock(lock):
+            restore(Path(sys.argv[1]), volume_root, lock)
     finally:
         os.close(lock)
 except BlockingIOError:

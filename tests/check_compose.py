@@ -4,7 +4,7 @@ import os
 import subprocess
 import unittest
 
-SERVICES = {"events", "web", "edge", "awg", "unbound", "warp"}
+SERVICES = {"events", "web", "edge", "awg", "unbound", "warp", "updater"}
 
 
 def stack(build, **overrides):
@@ -31,7 +31,7 @@ class TopologyTest(unittest.TestCase):
                 self.assertEqual(services["web"]["environment"]["AWG_COMPOSE_PROJECT"], project)
                 self.assertEqual(services["awg"]["container_name"], "amnezia-awg2")
                 self.assertEqual(services["unbound"]["container_name"], "amnezia-dns")
-                for name in ("web", "edge", "events", "warp"):
+                for name in ("web", "edge", "events", "warp", "updater"):
                     self.assertNotIn("container_name", services[name])
 
     def test_panel_language(self):
@@ -41,7 +41,7 @@ class TopologyTest(unittest.TestCase):
                 self.assertEqual(services["web"]["environment"]["AWG_UI_LANG"], expected)
                 self.assertNotIn("AWG_UI_LANG", services["events"].get("environment", {}))
 
-    def test_six_persistent_services(self):
+    def test_seven_persistent_services(self):
         for build in (False, True):
             with self.subTest(build=build):
                 services = stack(build)
@@ -52,7 +52,9 @@ class TopologyTest(unittest.TestCase):
                         self.assertTrue(service.get("healthcheck", {}).get("test"), name)
                     self.assertEqual("build" in service, build and name != "unbound", name)
                     self.assertFalse(service.get("privileged", False), name)
-                    self.assertNotIn("/var/run/docker.sock", mounts(service), name)
+                    for mount in service.get("volumes", []):
+                        if mount["source"].endswith("/docker.sock"):
+                            self.assertEqual(name, "updater")
                     for dep in service.get("depends_on", {}).values():
                         self.assertNotEqual(dep["condition"], "service_completed_successfully")
                 self.assertEqual(services["events"]["image"], services["web"]["image"])
@@ -77,11 +79,22 @@ class TopologyTest(unittest.TestCase):
         self.assertEqual(users("agentrun"), {"web", "awg"})
         self.assertEqual(users("auth"), {"web"})
         self.assertEqual(users("auth-key"), {"web"})
-        control = "/run/awg-webui-update"
-        self.assertEqual(users(control), {"web"})
-        updater = mounts(services["web"])[control]
-        self.assertEqual(updater["target"], control)
+        self.assertEqual(users("update-run"), {"updater", "web"})
+        for name in ("web", "updater"):
+            control = mounts(services[name])["update-run"]
+            self.assertEqual(control["target"], "/run/awg-webui-update")
+            self.assertEqual(control.get("read_only", False), name == "web")
+        updater = services["updater"]
         self.assertTrue(updater["read_only"])
+        self.assertEqual(updater["network_mode"], "none")
+        self.assertEqual(updater["cap_drop"], ["ALL"])
+        self.assertEqual(updater["user"], "0:10001")
+        self.assertEqual(updater["image"], "mejiufaro/awg-webui-updater:latest")
+        self.assertEqual(set(updater["environment"]), {"AWG_COMPOSE_PROJECT"})
+        binds = {m["target"]: m for m in updater["volumes"] if m["type"] == "bind"}
+        self.assertEqual(set(binds), {"/var/run/docker.sock", "/project/docker-compose.yaml"})
+        self.assertEqual(binds["/var/run/docker.sock"]["source"], "/var/run/docker.sock")
+        self.assertTrue(binds["/project/docker-compose.yaml"]["read_only"])
         self.assertEqual(users("identity"), {"awg"})
         self.assertEqual(users("dnsdata"), {"awg"})
         self.assertEqual(users("certificates"), {"edge"})

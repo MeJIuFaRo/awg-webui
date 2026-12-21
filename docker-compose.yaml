@@ -248,6 +248,33 @@ services:
       timeout: 5s
       retries: 4
 
+  updater:
+    <<: *runtime
+    image: mejiufaro/awg-webui-updater:latest
+    logging:
+      driver: syslog
+      options: {<<: *log-options, tag: awg-ui-updater}
+    # Local control only. The worker performs the network checks and holds
+    # the transaction lock across replacement of this service.
+    network_mode: none
+    user: "0:10001"
+    cap_drop: [ALL]
+    read_only: true
+    environment:
+      AWG_COMPOSE_PROJECT: "${COMPOSE_PROJECT_NAME:-awg-webui}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./docker-compose.yaml:/project/docker-compose.yaml:ro
+      - update-run:/run/awg-webui-update
+      - logging:/run/awg-logging:ro
+    tmpfs: [/tmp]
+    healthcheck:
+      test: ["CMD", "python3", "-I", "-B", "/app/updater_service.py", "check"]
+      interval: 15s
+      start_period: 12s
+      start_interval: 2s
+      timeout: 5s
+
   web:
     <<: *runtime
     image: mejiufaro/awg-webui:latest
@@ -276,7 +303,7 @@ services:
       - agentrun:/run/agent:ro
       - dnsrun:/run/dns:ro
       - eventrun:/run/events:ro
-      - /run/awg-webui-update:/run/awg-webui-update:ro
+      - update-run:/run/awg-webui-update:ro
     healthcheck:
       test: ["CMD", "/app", "check-web"]
       start_period: 15s
@@ -327,6 +354,7 @@ networks:
           gateway: 172.29.172.1
 
 volumes:
+  update-run:
   events:
   logging:
   eventrun:

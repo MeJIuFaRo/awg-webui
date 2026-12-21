@@ -15,6 +15,7 @@ MANIFEST = "deploy/release.json"
 IMAGE = "mejiufaro/awg-webui"
 SERVICES = {
     "web": "web", "events": "web", "awg": "awg", "warp": "warp", "edge": "edge",
+    "updater": "updater",
 }
 IMAGE_COUNTS = Counter(SERVICES.values())
 NUMBER = r"(?:0|[1-9][0-9]*)"
@@ -46,7 +47,7 @@ def manifest(raw):
     version(data["version"])
     images = data["images"]
     if not isinstance(images, dict) or images.keys() != IMAGE_COUNTS.keys():
-        raise ValueError(f"Unexpected image set in {MANIFEST}")
+        raise ValueError(f"Expected images {', '.join(IMAGE_COUNTS)} in {MANIFEST}")
     for role, digest in images.items():
         if not isinstance(digest, str) or not re.fullmatch(DIGEST, digest):
             raise ValueError(f"Invalid digest for {role} in {MANIFEST}")
@@ -153,7 +154,7 @@ def notes(tag, repo):
         f"[Установка]({base}/README.md#установка) · [Обновление]({base}/README.md#обновление) · "
         "[Docker Hub](https://hub.docker.com/r/mejiufaro/awg-webui/tags)\n\n"
         "Для новой установки сохраните docker-compose.yaml и переименуйте env.example в .env. "
-        "Четыре образа `mejiufaro` используют `:latest`. "
+        "Образы `mejiufaro` используют `:latest`. "
         f"{install}"
         "Контрольные суммы файлов приведены в SHA256SUMS.\n"
     )

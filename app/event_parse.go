@@ -27,6 +27,7 @@ var (
 	eventTextDate   = regexp.MustCompile(`^(?:[0-9]{4}[-/][0-9]{2}[-/][0-9]{2}[T ][0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.,][0-9]+)?(?:Z|[+-][0-9]{2}:?[0-9]{2})?|\[[0-9]{9,12}(?:\.[0-9]+)?\])[ \t]+`)
 	eventUnbound    = regexp.MustCompile(`^unbound\[[0-9]+(?::[0-9]+)?\][ \t]+`)
 	eventTextLevel  = regexp.MustCompile(`(?i)^\[?(TRACE|DEBUG|INFO|INFORMATION|NOTICE|WARN|WARNING|ERR|ERROR|CRIT|CRITICAL|ALERT|EMERG|EMERGENCY|FATAL|PANIC)(?:\][ \t:\-]*|[ \t:]+|$)`)
+	eventUpdater    = regexp.MustCompile(`^(?:DEBUG|INFO|WARNING|ERROR) Update phase=(?:queued|verify|pull|apply|health|rollback|rolled_back|done|failed|manual|ready|rejected)$`)
 	eventKnownError = regexp.MustCompile(`(?i)^(?:traceback \(|failed to\b|failure\b|unexpected\b|invalid\b|usage:|сбой\s|ошибка\s|не удалось\s|` +
 		`(?:apply|warp route|traffic history unavailable|remove retired bootstrap|обновление DNS):)|\b(?:failed(?:, retrying)?|unavailable|interrupted)$`)
 	eventKnownWarning = regexp.MustCompile(`(?i)^(?:TLS fallback|LAN certificate):|\b(?:rollback pending|sync deferred after revocation|manual verification of VPN and DNS required)$`)
@@ -73,6 +74,10 @@ func parseEvent(packet []byte, now time.Time) (eventRecord, bool) {
 			return eventRecord{}, false
 		}
 		message = fields[5][end[1]:]
+	}
+	// The updater can access Docker and deployment credentials. Store only its fixed phase messages.
+	if service == "updater" && !eventUpdater.MatchString(strings.TrimSpace(message)) {
+		return eventRecord{}, false
 	}
 	message, level := eventMessage(message)
 	if message == "" {

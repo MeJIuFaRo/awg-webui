@@ -154,7 +154,7 @@ test('switching languages re-renders journal labels and preserves disabled auto-
 test('journal renders container names for stored service keys and preserves the log messages', async t => {
   const containers = [
     ['edge','awg-webui-edge-1'], ['web','awg-webui-web-1'], ['warp','awg-webui-warp-1'],
-    ['events','awg-webui-events-1'], ['awg','amnezia-awg2'], ['unbound','amnezia-dns']
+    ['events','awg-webui-events-1'], ['updater','awg-webui-updater-1'], ['awg','amnezia-awg2'], ['unbound','amnezia-dns']
   ];
   const entries = containers.map(([service]) => ({service,message:`Existing message from ${service}`}));
   const log = journal(entries.length,undefined,entries);
@@ -169,12 +169,12 @@ test('journal renders container names for stored service keys and preserves the 
 });
 
 test('a custom Compose project changes generated names only', async t => {
-  const entries = ['edge','awg','unbound','legacy'].map(service => ({service}));
+  const entries = ['edge','updater','awg','unbound','legacy'].map(service => ({service}));
   const log = journal(entries.length,undefined,entries,'test-panel');
   t.after(log.close);
   await settle();
   const names = log.rowMarkup().map(row => row.match(/<strong>([^<]+)<\/strong>/)[1]);
-  assert.deepEqual(names,['test-panel-edge-1','amnezia-awg2','amnezia-dns','legacy']);
+  assert.deepEqual(names,['test-panel-edge-1','test-panel-updater-1','amnezia-awg2','amnezia-dns','legacy']);
 });
 
 async function settingsDialog(t, {section, language, status, form, mount, FormData}) {

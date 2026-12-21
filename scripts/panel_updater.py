@@ -1,4 +1,4 @@
-"""Handle one systemd-accepted update request on the local Docker host."""
+"""Install a verified AWG WebUI release from the independent update worker."""
 from contextlib import contextmanager, suppress
 from hashlib import sha256
 from http.client import HTTPSConnection
@@ -16,15 +16,16 @@ import time
 
 
 RUN = Path("/run/awg-webui-update")
-COMPOSE = Path("docker-compose.yaml")
-ENV = Path(".env")
+COMPOSE = Path("/project/docker-compose.yaml")
+ENV = Path("/project/.env")
+TEMPLATE = Path(__file__).with_name("docker-compose.yaml")
+PROJECT = os.environ.get("AWG_COMPOSE_PROJECT", "awg-webui")
 REPO = "MeJIuFaRo/awg-webui"
-ROLES = {"web": "web", "events": "web", "awg": "awg", "warp": "warp", "edge": "edge"}
+ROLES = {"web": "web", "events": "web", "awg": "awg", "warp": "warp", "edge": "edge", "updater": "updater"}
 SERVICES = (*ROLES, "unbound")
 IMAGES = {role: "mejiufaro/awg-webui" + ("" if role == "web" else "-" + role)
           for role in dict.fromkeys(ROLES.values())}
 DIGEST = r"sha256:[0-9a-f]{64}"
-TAG = r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}"
 NUMBER = r"(?:0|[1-9][0-9]{0,8})"
 
 
@@ -94,16 +95,29 @@ def status(job, phase, percent=100):
     job.update(phase=phase, percent=percent)
     data = json.dumps(job).encode() + b"\n"
     atomic_write(RUN / "status.json", data, 0o644)
+    event(phase)
+
+
+def event(phase):
+    level = {"failed": "ERROR", "manual": "WARNING", "rollback": "WARNING",
+             "rolled_back": "WARNING", "rejected": "WARNING", "queued": "DEBUG"}.get(phase, "INFO")
+    try:
+        levels = json.loads(Path("/run/awg-logging/levels.json").read_bytes())["levels"]
+    except (OSError, ValueError, TypeError, KeyError):
+        levels = ["ERROR", "WARNING"]
+    if isinstance(levels, list) and level in levels:
+        print(f"{level} Update phase={phase}", flush=True)
 
 
 def journal(stage, error):
-    # Never include exception messages, command arguments, output or job data.
+    # Local diagnostics contain only the operation and exception class.
+    # Never include arguments, process output, paths, credentials or job IDs.
     with suppress(OSError):
         print(f"stage={stage} error={type(error).__name__}", file=sys.stderr, flush=True)
 
 
 def docker(*args, data=b"", timeout=20):
-    command = ["/usr/bin/docker", "--host", "unix:///var/run/docker.sock", *args]
+    command = ["/usr/local/bin/docker", "--host", "unix:///var/run/docker.sock", *args]
     with subprocess.Popen(command, start_new_session=True, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
         try:
@@ -120,15 +134,21 @@ def docker(*args, data=b"", timeout=20):
 
 
 def compose(*args, **kwargs):
-    return docker("compose", "--env-file", str(ENV), "-f", str(COMPOSE), *args, **kwargs)
+    # Never execute YAML downloaded from GitHub or mounted from the host.
+    return docker("compose", "-p", PROJECT, "--env-file", str(SNAPSHOT),
+                  "-f", str(TEMPLATE), *args, **kwargs)
+
+
+SNAPSHOT = Path("/tmp/awg.env")
 
 
 def check_paths():
-    for path in (Path("."), RUN, COMPOSE, ENV):
+    for path in (COMPOSE, ENV):
         info = path.lstat()
-        expected = stat.S_ISREG if path in (COMPOSE, ENV) else stat.S_ISDIR
-        if info.st_uid != 0 or info.st_mode & 0o022 or not expected(info.st_mode):
-            raise ValueError
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 512 * 1024:
+            raise ManualUpdate
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", PROJECT):
+        raise ManualUpdate
 
 
 @contextmanager
@@ -144,14 +164,9 @@ def locked_directory(path):
 
 @contextmanager
 def locks():
-    # The panel takes a shared lock on RUN for writes. The cold backup and
-    # restore scripts use the local Docker volumes directory as their mutex.
+    # Shared with the panel, cold backup and restore, even during self-update.
     with locked_directory(RUN):
-        root = Path(docker("info", "--format", "{{.DockerRootDir}}", timeout=4))
-        if not root.is_absolute():
-            raise ValueError
-        with locked_directory(root.resolve(strict=True) / "volumes"):
-            yield
+        yield
 
 
 def fetch(host, path):
@@ -190,50 +205,63 @@ def release(tag, current):
             fetch("raw.githubusercontent.com", base + "docker-compose.yaml"))
 
 
-def template(raw):
-    """Recognize the installation template, never evaluate downloaded YAML."""
-    output = []
-    seen, images, policies = set(), {}, set()
-    services = False
-    name = None
-    for line in raw.decode("utf-8").splitlines(keepends=True):
-        text = line.rstrip()
-        if text and not text.lstrip().startswith("#"):
-            if not text.startswith(" "):
-                services, name = text == "services:", None
-            elif services and not text.startswith("    "):
-                match = re.fullmatch(r"  ([a-z]+):", text)
-                if not match or match[1] not in SERVICES or match[1] in seen:
-                    raise ManualUpdate
-                name = match[1]
-                seen.add(name)
-            elif services and text.startswith("    pull_policy:"):
-                if name not in ROLES or name in policies or not re.fullmatch(r"    pull_policy: +never", text):
-                    raise ManualUpdate
-                policies.add(name)
-                continue
-            elif services and text.startswith("    image:"):
-                match = re.fullmatch(r"    image: +(\S+)", text)
-                if not match or name is None or name in images:
-                    raise ManualUpdate
-                images[name] = image = match[1]
-                if name == "unbound":
-                    if not re.fullmatch(rf"mvance/unbound:{TAG}@{DIGEST}", image):
-                        raise ManualUpdate
-                else:
-                    role = ROLES[name]
-                    repo = IMAGES[role]
-                    if not re.fullmatch(rf"(?:{repo}|awg-webui/{role}):{TAG}", image):
-                        raise ManualUpdate
-                    line = f"    image: {repo}:latest" + line[len(text):]
-        output.append(line)
-    if set(images) != set(SERVICES):
-        raise ManualUpdate
-    return "".join(output).encode(), images
-
-
 def comparable(raw):
     return [line.rstrip() for line in raw.splitlines() if line.strip()]
+
+
+def installation_file(path=None):
+    if path is None:
+        path = os.environ.get("AWG_INSTALL_FILE", "")
+    if not re.fullmatch(r"/(?:[A-Za-z0-9._ -]+/)+docker-compose\.yaml", path) or ".." in Path(path).parts:
+        raise ManualUpdate
+    return path
+
+
+def snapshot():
+    check_paths()
+    source, env = COMPOSE.read_bytes(), ENV.read_bytes()
+    if comparable(source) != comparable(TEMPLATE.read_bytes()):
+        raise ManualUpdate
+    for line in env.splitlines():
+        if re.match(rb"\s*(?:export\s+)?(?:DOCKER_|COMPOSE_(?!PROJECT_NAME\s*=))", line):
+            raise ManualUpdate
+    # Use the same input for apply and rollback. Only the worker sees .env.
+    atomic_write(SNAPSHOT, env, 0o600)
+    return source, sha256(env).digest()
+
+
+def verify_runtime():
+    # Refuse to apply unapplied .env edits or an installation from another project.
+    config = json.loads(compose("config", "--format", "json"))
+    if config["name"] != PROJECT or set(config["services"]) != set(SERVICES):
+        raise ManualUpdate
+    ids = compose("ps", "--quiet", *SERVICES).splitlines()
+    if len(ids) != len(SERVICES) or any(not re.fullmatch("[0-9a-f]{64}", i) for i in ids):
+        raise ManualUpdate
+    for container in json.loads(docker("container", "inspect", *ids)):
+        live = container["Config"]
+        labels = live["Labels"]
+        name = labels["com.docker.compose.service"]
+        if labels["com.docker.compose.project"] != PROJECT or name not in SERVICES:
+            raise ManualUpdate
+        desired = config["services"][name]
+        current = dict(item.split("=", 1) for item in live["Env"] if "=" in item)
+        if any(current.get(k) != v for k, v in desired.get("environment", {}).items()):
+            raise ManualUpdate
+        if any(labels.get(k) != v for k, v in desired.get("labels", {}).items()):
+            raise ManualUpdate
+        mounts = {m["Destination"]: m for m in container["Mounts"]}
+        for mount in desired.get("volumes", []):
+            target = mount["target"]
+            actual = mounts.get(target, {})
+            if mount["type"] == "volume":
+                if actual.get("Name") != config["volumes"][mount["source"]]["name"]:
+                    raise ManualUpdate
+            elif mount["type"] == "bind":
+                expected = installation_file() if target == str(COMPOSE) else mount["source"]
+                if actual.get("Source") != expected:
+                    raise ManualUpdate
+    return config["services"]["unbound"]["image"]
 
 
 def active():
@@ -258,8 +286,11 @@ def installed():
 
 
 def start(images):
-    # Only the local, trusted project and a generated image map go to Compose.
+    # Relative paths inside the worker are not paths on the Docker host.
     override = {"services": {name: {"image": images[name]} for name in ROLES}}
+    override["services"]["updater"]["volumes"] = [
+        {"type": "bind", "source": installation_file(), "target": str(COMPOSE), "read_only": True}
+    ]
     compose("-f", "-", "up", "--wait", "--wait-timeout", "180", "--no-build",
             "--pull", "never", *SERVICES, data=json.dumps(override).encode(), timeout=240)
 
@@ -298,24 +329,23 @@ def restore_tags(changed):
 
 
 def update(job):
-    deadline = time.monotonic() + 25 * 60  # Reserve the rest of RuntimeMaxSec for apply/rollback.
+    deadline = time.monotonic() + 25 * 60
     status(job, "verify", 5)
-    source = COMPOSE.read_bytes()
-    environment = sha256(ENV.read_bytes()).digest()
+    source, environment = snapshot()
+    pinned_dns = verify_runtime()
     current = installed()
     refs, remote = release(job["version"], current)
-    clean, original = template(source)
-    if comparable(clean) != comparable(template(remote)[0]):
+    if comparable(source) != comparable(remote):
         raise ManualUpdate
     old = active()
-    if docker("image", "inspect", "--format", "{{.Id}}", original["unbound"]) != old["unbound"]:
+    if docker("image", "inspect", "--format", "{{.Id}}", pinned_dns) != old["unbound"]:
         raise ManualUpdate
     # A prior manual pull can put :latest on a different image from the
     # running service. Snapshot every tag, including absent ones, up front.
     before = {repo + ":latest": tag_id(repo + ":latest") for repo in IMAGES.values()}
     ids = {}
     for step, (role, ref) in enumerate(refs.items()):
-        status(job, "pull", 10 + step * 13)
+        status(job, "pull", 10 + step * 10)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError
@@ -328,7 +358,7 @@ def update(job):
 
     # A local preview may use different web and events builds. Pin both
     # actual running images independently before replacing any container.
-    previous = {name: f"awg-webui/rollback:{name}" for name in ROLES}
+    previous = {name: f"{PROJECT}/rollback:{name}" for name in ROLES}
     for name in ROLES:
         docker("image", "tag", old[name], previous[name])
     expected = {name: ids[role] for name, role in ROLES.items()}
@@ -357,11 +387,6 @@ def update(job):
                 docker("image", "tag", image, target)
         if any(tag_id(target) != image for target, image in targets.items()):
             raise TagConflict
-        stage = "compose"
-        if source != clean:
-            if COMPOSE.read_bytes() != source:
-                raise ValueError
-            atomic_write(COMPOSE, clean, stat.S_IMODE(COMPOSE.stat().st_mode))
     except Exception as error:
         journal(stage, error)
         with suppress(OSError):
@@ -375,33 +400,32 @@ def update(job):
     return "done"
 
 
+def execute(job):
+    """Run with the volume lock held, independent of the listener's lifetime."""
+    try:
+        result = update(job)
+    except ManualUpdate:
+        result = "manual"
+    except Exception as error:
+        journal(job["phase"], error)
+        result = "failed"
+    status(job, result)
+
+
 def serve(connection):
+    """Accept only after taking the lock that survives listener replacement."""
     try:
         job = request(connection)
         check_paths()
-    except (OSError, ValueError):
+    except (OSError, ValueError, ManualUpdate):
         return reply(connection, b'{"accepted":false,"error":"invalid"}')
-
-    accepted = False
     try:
         with locks():
             status(job, "queued", 0)
-            accepted = True
             reply(connection, b'{"accepted":true}')
-            try:
-                result = update(job)
-            except ManualUpdate:
-                result = "manual"
-            except Exception as error:
-                journal(job["phase"], error)
-                result = "failed"
-            status(job, result)
+            connection.close()
+            execute(job)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
-        journal("status" if accepted else "queued", error)
-        if not accepted:
+        journal("status" if "phase" in job else "queued", error)
+        if "phase" not in job:
             reply(connection, b'{"accepted":false,"error":"busy"}')
-
-
-if __name__ == "__main__":
-    with socket.socket(fileno=0) as connection:
-        serve(connection)

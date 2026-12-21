@@ -5,6 +5,10 @@ x-web-build: &web-build
 services:
   events: *web-build
   web: *web-build
+  updater:
+    image: awg-webui/updater:local
+    build: {context: ., dockerfile: deploy/Dockerfile.updater}
+    pull_policy: build
   edge:
     image: awg-webui/edge:local
     build: {context: ., dockerfile: deploy/Dockerfile, target: edge}

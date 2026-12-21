@@ -8,6 +8,9 @@
 !deploy/host_port_linux.go
 !deploy/awg_log_linux.go
 !deploy/release.json
+!docker-compose.yaml
+!scripts/panel_updater.py
+!scripts/updater_service.py
 !app/edge/*.go
 !web/
 !web/**

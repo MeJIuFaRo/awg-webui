@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -99,6 +101,15 @@ func (u *updateManager) saveLocked(prefs updatePrefs) error {
 func (u *updateManager) connected() bool {
 	info, err := os.Lstat(filepath.Join(u.runDir, "control.sock"))
 	return err == nil && info.Mode()&os.ModeSocket != 0
+}
+
+func (u *updateManager) lockWrites() (*os.File, error) {
+	lock, err := tryRestoreLock(u.runDir, syscall.LOCK_SH)
+	if errors.Is(err, os.ErrNotExist) {
+		// Older deployments and local development can run without the update volume.
+		return nil, nil
+	}
+	return lock, err
 }
 
 func (u *updateManager) job() *updateJob {
@@ -208,6 +219,17 @@ func (u *updateManager) check(ctx context.Context, auto bool) string {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.checking = false
+	lock, err := u.lockWrites()
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		u.attempt = time.Time{}
+		return "busy"
+	}
+	if err != nil {
+		return "unavailable"
+	}
+	if lock != nil {
+		defer lock.Close()
+	}
 	p = u.prefs // An administrator may have disabled the schedule during the request.
 	p.Error = code
 	if code == "" {
@@ -303,7 +325,10 @@ func (s *webServer) registerUpdates(mux *http.ServeMux) {
 		if !decode(w, r, &input) {
 			return
 		}
-		if code := u.check(r.Context(), false); code != "" {
+		if code := u.check(r.Context(), false); code == "busy" {
+			failure(w, http.StatusConflict, code)
+			return
+		} else if code != "" {
 			failure(w, 503, code)
 			return
 		}

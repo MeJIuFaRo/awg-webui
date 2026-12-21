@@ -13,15 +13,15 @@ from scripts import release
 BASE = "mejiufaro/awg-webui"
 UNBOUND = "mvance/unbound:1.22.0@sha256:" + "f" * 64
 DIGESTS = {name: "sha256:" + digit * 64
-           for name, digit in zip(("web", "awg", "edge", "warp"), "1234")}
-MANIFEST = {"version": "v0.6.0", "images": DIGESTS}
+           for name, digit in zip(("web", "awg", "edge", "warp", "updater"), "12345")}
+MANIFEST = {"version": "v0.8.0", "images": DIGESTS}
 BEFORE = "1" * 40
 
 
 def stack():
     images = {"unbound": UNBOUND}
     for role, services in (("web", ["web", "events"]), ("awg", ["awg"]),
-                           ("edge", ["edge"]), ("warp", ["warp"])):
+                           ("edge", ["edge"]), ("warp", ["warp"]), ("updater", ["updater"])):
         repo = BASE if role == "web" else BASE + "-" + role
         for service in services:
             images[service] = f"{repo}:latest"
@@ -37,12 +37,13 @@ def compose():
 
 class ReleaseTest(unittest.TestCase):
     def test_manifest(self):
-        self.assertEqual(release.manifest(json.dumps(MANIFEST)), ("v0.6.0", DIGESTS))
+        self.assertEqual(release.manifest(json.dumps(MANIFEST)), ("v0.8.0", DIGESTS))
         for tag in ("v0.05.0", "v0.5.0-rc.1", "latest", "0.5.0", None):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 release.manifest(json.dumps({**MANIFEST, "version": tag}))
-        for images in ({}, {**DIGESTS, "dns": DIGESTS["web"]}, {**DIGESTS, "web": None},
-                       {**DIGESTS, "awg": "sha256:" + "a" * 63}, {**DIGESTS, "warp": "sha256:" + "g" * 64}):
+        without_updater = {role: digest for role, digest in DIGESTS.items() if role != "updater"}
+        for images in ({}, without_updater, {**DIGESTS, "dns": DIGESTS["web"]}, {**DIGESTS, "web": None},
+                       {**DIGESTS, "updater": "sha256:" + "a" * 63}, {**DIGESTS, "warp": "sha256:" + "g" * 64}):
             with self.subTest(images=images), self.assertRaises(ValueError):
                 release.manifest(json.dumps({**MANIFEST, "images": images}))
         with self.assertRaises(ValueError):
@@ -58,6 +59,9 @@ class ReleaseTest(unittest.TestCase):
             changed = compose().replace(b"image: mejiufaro/awg-webui:latest", b"image: " + bad, 1)
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 release.release_compose(changed)
+        changed = compose().replace(b"-updater:latest", b"-updater:${UPDATER_TAG:-latest}")
+        with self.assertRaisesRegex(ValueError, "Unexpected number of .*updater:latest"):
+            release.release_compose(changed)
 
     @patch("scripts.release.read_services")
     def test_check_latest_services_and_pinned_unbound(self, read):
@@ -70,7 +74,7 @@ class ReleaseTest(unittest.TestCase):
         read.return_value["warp"]["image"] = BASE + ":latest"
         with self.assertRaises(ValueError):
             release.release_compose(compose())
-        for missing in ("events", "warp"):
+        for missing in ("events", "warp", "updater"):
             read.return_value = stack()
             del read.return_value[missing]
             with self.subTest(missing=missing), self.assertRaises(ValueError):
@@ -100,9 +104,11 @@ class ReleaseTest(unittest.TestCase):
 
     @patch("scripts.release.subprocess.check_output")
     def test_candidate_from_five_image_release(self, git):
-        previous = {"version": "v0.5.2", "images": {**DIGESTS, "dns": DIGESTS["web"]}}
+        images = {**DIGESTS, "dns": DIGESTS["web"]}
+        del images["updater"]
+        previous = {"version": "v0.5.2", "images": images}
         git.side_effect = [b"deploy/release.json\n", json.dumps(previous)]
-        self.assertEqual(release.candidate(BEFORE, MANIFEST["version"]), "v0.6.0")
+        self.assertEqual(release.candidate(BEFORE, MANIFEST["version"]), "v0.8.0")
 
     @patch("scripts.release.subprocess.check_output")
     def test_invalid_history_never_falls_back_to_compose(self, git):

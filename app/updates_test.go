@@ -116,10 +116,37 @@ func TestAutomaticUpdateChecks(t *testing.T) {
 	}
 }
 
+func TestUpdateCheckDoesNotWriteWhileUpdateDirectoryIsLocked(t *testing.T) {
+	u := newUpdateManager(t.TempDir())
+	u.runDir = t.TempDir()
+	u.current = "v0.6.3"
+	u.prefs.Automatic = true
+	u.client.Transport = updateTransport(func(*http.Request) (*http.Response, error) {
+		return releaseResponse(200, `{"tag_name":"v0.6.4","draft":false,"prerelease":false}`), nil
+	})
+	lock, err := tryRestoreLock(u.runDir, syscall.LOCK_EX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Close() })
+	if code := u.check(context.Background(), true); code != "busy" {
+		t.Fatalf("expected the scheduled check to defer writing, got %q", code)
+	}
+	if _, err := os.Stat(filepath.Join(u.dir, updateSettings)); !os.IsNotExist(err) {
+		t.Fatalf("scheduled check attempted to persist its result under an exclusive lock: %v", err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if code := u.check(context.Background(), true); code != "" || u.prefs.Latest != "v0.6.4" {
+		t.Fatalf("scheduled check did not resume: %q, %+v", code, u.prefs)
+	}
+}
+
 func TestUpdateHTTP(t *testing.T) {
 	server := newWebServer(seedLegacyHTTPAccount(t, accountHTTPLegacyPassword))
 	u := server.updates
-	u.runDir = t.TempDir()
+	u.runDir = filepath.Join(t.TempDir(), "not-mounted")
 	u.current = "v0.6.3"
 	u.client.Transport = updateTransport(func(*http.Request) (*http.Response, error) {
 		return releaseResponse(200, `{"tag_name":"v0.6.4","draft":false,"prerelease":false}`), nil
@@ -138,10 +165,22 @@ func TestUpdateHTTP(t *testing.T) {
 	if !newUpdateManager(server.authDir).prefs.Automatic || u.prefs.Latest != "" {
 		t.Fatal("enabling the schedule must not install or fake a result")
 	}
+	u.runDir = t.TempDir()
 	admin.call(t, "POST", path+"/check", object{"url": "https://example.org"}, 400)
 	admin.call(t, "POST", path+"/check", object{}, 200)
 	target := object{"version": "v0.6.4"}
 	admin.call(t, "POST", path+"/install", target, 409) // no host socket
+	lock, err := tryRestoreLock(u.runDir, syscall.LOCK_EX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = lock.Close() })
+	admin.call(t, "PUT", path, object{"automatic": false}, 409)
+	admin.call(t, "POST", "/api/v1/backup/export", object{}, 409)
+	admin.call(t, "GET", path, nil, 200)
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
 	listener, err := net.Listen("unix", filepath.Join(u.runDir, "control.sock"))
 	if err != nil {
 		t.Fatal(err)
@@ -158,12 +197,6 @@ func TestUpdateHTTP(t *testing.T) {
 	}
 	admin.call(t, "POST", path+"/install", object{"version": "v0.6.5"}, 409)
 	admin.call(t, "POST", path+"/install", object{"version": "v0.6.4", "command": "ignored"}, 400)
-	lock, err := tryRestoreLock(u.runDir, syscall.LOCK_EX)
-	if err != nil {
-		t.Fatal(err)
-	}
-	admin.call(t, "PUT", path, object{"automatic": false}, 409)
-	lock.Close()
 	go func() {
 		conn, err := listener.Accept()
 		if err != nil {
