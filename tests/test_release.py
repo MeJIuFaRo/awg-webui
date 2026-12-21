@@ -11,7 +11,7 @@ from scripts import release
 
 
 BASE = "mejiufaro/awg-webui"
-UNBOUND = "mvance/unbound:1.22.0@sha256:" + "f" * 64
+UNBOUND = "mvance/unbound:1.22.0"
 DIGESTS = {name: "sha256:" + digit * 64
            for name, digit in zip(("web", "awg", "edge", "warp", "updater"), "12345")}
 MANIFEST = {"version": "v0.8.0", "images": DIGESTS}
@@ -62,9 +62,18 @@ class ReleaseTest(unittest.TestCase):
         changed = compose().replace(b"-updater:latest", b"-updater:${UPDATER_TAG:-latest}")
         with self.assertRaisesRegex(ValueError, "Unexpected number of .*updater:latest"):
             release.release_compose(changed)
+        changed = compose().replace(UNBOUND.encode(), b"mvance/unbound:${UNBOUND_TAG:-1.22.0}")
+        with self.assertRaisesRegex(ValueError, "Expected mvance/unbound:1.22.0"):
+            release.release_compose(changed)
 
     @patch("scripts.release.read_services")
-    def test_check_latest_services_and_pinned_unbound(self, read):
+    def test_check_latest_services_and_tagged_unbound(self, read):
+        for bad in (UNBOUND + "@" + DIGESTS["web"], "mvance/unbound:latest",
+                    "mvance/unbound", "other/unbound:1.22.0"):
+            with self.subTest(unbound=bad), self.assertRaises(ValueError):
+                read.return_value = stack()
+                read.return_value["unbound"]["image"] = bad
+                release.release_compose(compose().replace(UNBOUND.encode(), bad.encode()))
         for key in stack():
             with self.subTest(key=key), self.assertRaises(ValueError):
                 read.return_value = stack()

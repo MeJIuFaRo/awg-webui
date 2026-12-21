@@ -58,6 +58,7 @@ class TopologyTest(unittest.TestCase):
                     for dep in service.get("depends_on", {}).values():
                         self.assertNotEqual(dep["condition"], "service_completed_successfully")
                 self.assertEqual(services["events"]["image"], services["web"]["image"])
+                self.assertEqual(services["unbound"]["image"], "mvance/unbound:1.22.0")
                 self.assertNotIn("WARP_MODE", services["warp"].get("environment", {}))
                 self.assertTrue({"masque-account", "wgcf-state", "warp-control"} <= mounts(services["warp"]).keys())
 
