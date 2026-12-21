@@ -7,7 +7,7 @@ import unittest
 SERVICES = {"events", "web", "awg", "unbound", "warp", "updater"}
 
 
-def stack(build, **overrides):
+def config(build, **overrides):
     args = ["docker", "compose", "--env-file", "config/.env.example", "-f", "docker-compose.yaml"]
     if build:
         args += ["-f", "deploy/docker-compose.build.yaml"]
@@ -16,11 +16,11 @@ def stack(build, **overrides):
     env.pop("COMPOSE_PROJECT_NAME", None)
     env.update(overrides)
     output = subprocess.check_output(args + ["config", "--format", "json"], env=env)
-    return json.loads(output)["services"]
+    return json.loads(output)
 
 
-def mounts(service):
-    return {entry["source"]: entry for entry in service.get("volumes", [])}
+def stack(build, **overrides):
+    return config(build, **overrides)["services"]
 
 
 class TopologyTest(unittest.TestCase):
@@ -61,43 +61,49 @@ class TopologyTest(unittest.TestCase):
                 self.assertEqual(services["unbound"]["image"], "mvance/unbound:1.22.0")
                 self.assertNotIn("WARP_MODE", services["warp"].get("environment", {}))
 
-    def test_twelve_volumes_and_writers(self):
-        # Each volume has a single writer. Sharing any more would give a
-        # service access to unrelated credentials or writable control sockets.
-        access = {
-            "awg_data": ("awg", set()), "web_data": ("web", set()),
-            "events_data": ("events", set()), "warp_data": ("warp", set()),
-            "awg_control": ("awg", {"web"}), "events_control": ("events", {"web"}),
-            "logging": ("events", SERVICES - {"events"}), "metrics": ("awg", {"events"}),
-            "port-run": ("events", {"awg"}), "warp-control": ("warp", {"awg"}),
-            "update-run": ("updater", {"web"}), "restore": ("web", {"events"}),
+    def test_five_volumes_and_writers(self):
+        # Index by destination. Readers can use multiple different subpaths of a volume.
+        writers = {
+            "awg": ("awg_data", "/vol/awg_data"),
+            "web": ("web_data", "/vol/web_data"),
+            "events": ("events_data", "/vol/events_data"),
+            "warp": ("warp_data", "/vol/warp_data"),
+            "updater": ("updater_data", "/run/awg-webui-update"),
+        }
+        logging = ("/run/awg-logging", "events_data", "logging")
+        readers = {
+            "events": [("/run/metrics", "awg_data", "metrics"),
+                       ("/vol/web_data/restore", "web_data", "restore")],
+            "awg": [logging, ("/run/awg-port", "events_data", "port-run"),
+                    ("/run/warp", "warp_data", "warp-control")],
+            "web": [("/vol/awg_control/" + k, "awg_data", k) for k in ("agentrun", "dnsrun", "proxy")]
+                   + [("/vol/events_data/" + k, "events_data", k)
+                      for k in ("eventrun", "panel_addresses", "logging")]
+                   + [("/run/awg-webui-update", "updater_data", "")],
+            "updater": [logging], "unbound": [logging], "warp": [logging],
         }
         for build in (False, True):
-            services = stack(build)
-            for name, service in services.items():
+            spec = config(build)
+            self.assertEqual(set(spec["volumes"]), {key for key, _ in writers.values()})
+            for name, service in spec["services"].items():
                 volumes = [m for m in service.get("volumes", []) if m["type"] == "volume"]
-                expected = {v: name != w for v, (w, r) in access.items() if name == w or name in r}
-                self.assertEqual(len(volumes), len(expected), name)
-                self.assertEqual({m["source"]: m.get("read_only", False) for m in volumes}, expected, name)
+                expected = [(path, source, key, True, bool(key)) for path, source, key in readers[name]]
+                if name in writers:
+                    source, target = writers[name]
+                    expected.append((target, source, "", False, False))
+                actual = []
                 for m in volumes:
-                    if m["source"].endswith(("_data", "_control")):
-                        self.assertEqual(m["target"], "/vol/" + m["source"])
-                        self.assertFalse(m.get("volume", {}).get("nocopy", False))
+                    opts = m.get("volume") or {}
+                    actual.append((m["target"], m["source"], opts.get("subpath", ""),
+                                   m.get("read_only", False), opts.get("nocopy", False)))
+                self.assertCountEqual(actual, expected, name)
 
     def test_service_boundaries(self):
         services = stack(False)
-        for name, service in services.items():
-            policy = mounts(service)["logging"]
-            self.assertEqual(policy["target"], "/run/awg-logging")
-            self.assertEqual(policy.get("read_only", False), name != "events")
         command = services["unbound"]["command"]
         self.assertEqual(command[:2], ["/bin/bash", "-ec"])
         subprocess.run(["bash", "-n"], input=command[2].replace("$$", "$"), text=True, check=True)
         self.assertIn("control-interface: /opt/unbound/etc/unbound/var/awg-log.sock", command[2])
-        for name in ("web", "updater"):
-            control = mounts(services[name])["update-run"]
-            self.assertEqual(control["target"], "/run/awg-webui-update")
-            self.assertEqual(control.get("read_only", False), name == "web")
         updater = services["updater"]
         self.assertTrue(updater["read_only"])
         self.assertEqual(updater["network_mode"], "none")

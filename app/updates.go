@@ -283,8 +283,8 @@ func (u *updateManager) start(ctx context.Context, version string) (*updateJob, 
 		return nil, "unavailable"
 	}
 	if !reply.Accepted {
-		if reply.Error == "busy" {
-			return nil, "busy"
+		if reply.Error == "busy" || reply.Error == "manual" {
+			return nil, reply.Error
 		}
 		return nil, "unavailable"
 	}

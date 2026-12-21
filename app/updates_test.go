@@ -204,6 +204,22 @@ func TestUpdateHTTP(t *testing.T) {
 		}
 		defer conn.Close()
 		var request map[string]string
+		if json.NewDecoder(conn).Decode(&request) == nil {
+			_, _ = io.WriteString(conn, "{\"accepted\":false,\"error\":\"manual\"}\n")
+		}
+	}()
+	var rejected struct{ Error string }
+	decodeAccountHTTPResponse(t, admin.call(t, "POST", path+"/install", target, 409), &rejected)
+	if rejected.Error != "manual" {
+		t.Fatalf("unexpected response for an incompatible installation: %q", rejected.Error)
+	}
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		var request map[string]string
 		if json.NewDecoder(conn).Decode(&request) != nil || len(request) != 2 ||
 			request["version"] != "v0.6.4" || !updateID.MatchString(request["id"]) {
 			return

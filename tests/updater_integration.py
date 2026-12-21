@@ -38,6 +38,10 @@ def require(condition, reason):
 # The worker still runs the real Docker CLI, real validation, start and rollback.
 # The QA image has no production registry references in its release lookup.
 WRAPPER = """
+import json
+import os
+from pathlib import Path
+import socket
 import sys
 sys.path.insert(0, "/app")
 import updater_service as service
@@ -46,6 +50,20 @@ assert e.PROJECT == PROJECT
 e.IMAGES = {role: PROJECT + "/" + role for role in e.IMAGES}
 def release(tag, current):
     assert tag in ("v0.8.1", "v0.8.2") and e.version(tag) > e.version(current)
+    # Test the ephemeral worker itself, after the listener handed off a real job.
+    # The probes were created by events in its mounted volume, never in the image.
+    me, = json.loads(e.docker("container", "inspect", socket.gethostname()))
+    mounts = [m for m in me["Mounts"] if m["Type"] == "volume"]
+    assert len(mounts) == 2
+    log, = [m for m in mounts if m["Name"] == PROJECT + "_events_data"]
+    assert log["Destination"] == "/run/awg-logging" and not log["RW"]
+    directory = Path(log["Destination"])
+    assert os.statvfs(directory).f_flag & os.ST_RDONLY
+    assert (directory / "public").read_text() == PROJECT
+    assert {p.name for p in directory.iterdir()} == {"public"}
+    assert not (directory.parent / "events/private").exists()
+    assert not Path("/qa-events/events/private").exists()
+    (e.RUN / ("logging-isolated-" + tag)).touch()
     return dict.fromkeys(e.IMAGES, PROJECT + "/" + tag + ":latest"), e.TEMPLATE.read_bytes()
 real = e.docker
 def local(*args, **kwargs):
@@ -72,7 +90,7 @@ with socket.socket(socket.AF_UNIX) as conn:
 
 def template():
     raw = Path(__file__).resolve().parents[1].joinpath("docker-compose.yaml").read_text()
-    header = raw[raw.index("x-runtime:"):raw.index("x-awg-config:")]
+    header = raw[raw.index("x-runtime:"):raw.index("\nservices:\n")]
     updater = raw[raw.index("  updater:\n"):raw.index("  web:\n", raw.index("  updater:\n"))]
     updater = updater.replace("mejiufaro/awg-webui-updater:latest", tag("updater"))
     require("image: " + tag("updater") in updater and "network_mode: none" in updater, "unexpected updater")
@@ -91,15 +109,18 @@ def template():
       interval: 1s
 """
         if service == "web":
-            result += f"    volumes: [update-run:{RUN}:ro]\n"
+            result += f"    volumes: [updater_data:{RUN}:ro]\n"
+        elif service == "events":
+            result += "    volumes: [events_data:/qa-events]\n"
     return result + "volumes:\n" + "".join(
-        f"  {v}:\n    labels: [{LABEL}]\n" for v in ("update-run", "logging"))
+        f"  {v}:\n    labels: [{LABEL}]\n" for v in ("updater_data", "events_data"))
 
 
 def build(base, context, yaml):
     (context / "docker-compose.yaml").write_text(yaml)
     (context / "Dockerfile").write_text(f"""FROM {base}
 LABEL {LABEL}
+RUN mkdir -p /qa-events/logging /qa-events/events && chown 10001:10001 /qa-events/logging /qa-events/events
 COPY docker-compose.yaml qa.py /app/
 COPY release-version /web/release-version
 ENTRYPOINT ["python3", "-I", "-B", "/app/qa.py"]
@@ -151,12 +172,18 @@ def test_stack(directory, ids):
                     item["Image"] == ids[OLD if role == "unbound" else version], role)
             services[role] = item["Id"]
         require(set(services) == SERVICES and web("cat", "/web/release-version") == version, "version")
+        require(compose("exec", "-T", "updater", "cat", "/run/awg-logging/public") == PROJECT,
+                "updater cannot read the logging subpath")
+        compose("exec", "-T", "updater", "test", "!", "-e", "/run/awg-logging/events/private")
         require(request({}) == {"accepted": False, "error": "invalid"}, "listener unavailable")
         for role in ROLES:
             require(docker("image", "inspect", "--format", "{{.Id}}", tag(role)) == ids[version], role)
         return services["updater"]
 
     compose("up", "--pull", "never", "--no-build", "--wait", "--wait-timeout", "40")
+    compose("exec", "-T", "events", "sh", "-ec",
+            'printf %s "$1" > /qa-events/logging/public && printf private > /qa-events/events/private',
+            "sh", PROJECT)
     previous = verify(OLD)
     for version, phase in [(BAD, "rolled_back"), (GOOD, "done")]:
         job = {"version": version, "id": secrets.token_hex(16)}
@@ -167,11 +194,14 @@ def test_stack(directory, ids):
         require(not worker_running(), "worker timed out")
         state = json.loads(web("cat", RUN + "/status.json"))
         require(state == dict(job, phase=phase, percent=100), state)
+        web("test", "-f", RUN + "/logging-isolated-" + version)
+        require(compose("exec", "-T", "events", "cat", "/qa-events/events/private") == "private",
+                "missing private events probe")
         if version == BAD:
             web("test", "-f", RUN + "/bad-started")
         current = verify(OLD if version == BAD else GOOD)
         require(current != previous, "updater was not recreated")
-        print(PROJECT, phase, previous[:12], "->", current[:12], flush=True)
+        print(PROJECT, phase, previous[:12], "->", current[:12], "worker logging isolation verified", flush=True)
         previous = current
 
 
@@ -187,7 +217,7 @@ def cleanup():
             elif not worker and labels.get("com.docker.compose.project") == PROJECT:
                 docker("container", "rm", "-f", item["Id"])
     for volume in docker("volume", "ls", "-q", "--filter", "label=" + LABEL).splitlines():
-        if volume in (PROJECT + "_update-run", PROJECT + "_logging"):
+        if volume in (PROJECT + "_updater_data", PROJECT + "_events_data"):
             docker("volume", "rm", volume)
     allowed = {tag(name) for name in (*ROLES, OLD, BAD, GOOD)}
     for service in SERVICES - {"unbound"}:

@@ -12,6 +12,14 @@ x-log-options: &log-options
   mode: non-blocking
   max-buffer-size: 1m
 
+# Only events writes the logging policy. Readers must not initialize its volume.
+x-log-mount: &log-mount
+  type: volume
+  source: events_data
+  target: /run/awg-logging
+  read_only: true
+  volume: {subpath: logging, nocopy: true}
+
 x-awg-config: &awg-config
   AWG_PORT: "${AWG_PORT:-}"
   AWG_SUBNET: "${AWG_SUBNET:-10.8.1.0/24}"
@@ -71,11 +79,17 @@ services:
       GOMEMLIMIT: 96MiB
     volumes:
       - events_data:/vol/events_data
-      - events_control:/vol/events_control
-      - logging:/run/awg-logging
-      - metrics:/run/metrics:ro
-      - restore:/restore:ro
-      - port-run:/run/awg-port
+      # The owners seed these directories at container creation, before events starts.
+      - type: volume
+        source: awg_data
+        target: /run/metrics
+        read_only: true
+        volume: {subpath: metrics, nocopy: true}
+      - type: volume
+        source: web_data
+        target: /vol/web_data/restore
+        read_only: true
+        volume: {subpath: restore, nocopy: true}
     healthcheck:
       test: ["CMD", "/app", "check-events"]
       interval: 10s
@@ -161,7 +175,7 @@ services:
           done
         )
     volumes:
-      - logging:/run/awg-logging:ro
+      - *log-mount
     networks:
       vpn:
         ipv4_address: "${AWG_DNS:-172.29.172.254}"
@@ -183,8 +197,7 @@ services:
       net.ipv4.conf.default.rp_filter: "2"
       net.ipv6.conf.all.disable_ipv6: "0"
     volumes:
-      - warp-control:/run/gateway
-      - logging:/run/awg-logging:ro
+      - *log-mount
       - warp_data:/vol/warp_data
     tmpfs: [/run/cloudflare-warp, /var/log/cloudflare-warp]
     healthcheck:
@@ -227,11 +240,17 @@ services:
     tmpfs: [/tmp, /run]
     volumes:
       - awg_data:/vol/awg_data
-      - awg_control:/vol/awg_control
-      - logging:/run/awg-logging:ro
-      - metrics:/run/metrics
-      - port-run:/run/awg-port:ro
-      - warp-control:/run/warp:ro
+      - *log-mount
+      - type: volume
+        source: events_data
+        target: /run/awg-port
+        read_only: true
+        volume: {subpath: port-run, nocopy: true}
+      - type: volume
+        source: warp_data
+        target: /run/warp
+        read_only: true
+        volume: {subpath: warp-control, nocopy: true}
     healthcheck:
       test: ["CMD", "/app", "check-agent"]
       start_period: 40s
@@ -257,8 +276,8 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./docker-compose.yaml:/project/docker-compose.yaml:ro
-      - update-run:/run/awg-webui-update
-      - logging:/run/awg-logging:ro
+      - updater_data:/run/awg-webui-update
+      - *log-mount
     tmpfs: [/tmp]
     healthcheck:
       test: ["CMD", "python3", "-I", "-B", "/app/updater_service.py", "check"]
@@ -302,11 +321,34 @@ services:
     tmpfs: [/tmp, /run/awg-tls]
     volumes:
       - web_data:/vol/web_data
-      - logging:/run/awg-logging:ro
-      - restore:/restore
-      - awg_control:/vol/awg_control:ro
-      - events_control:/vol/events_control:ro
-      - update-run:/run/awg-webui-update:ro
+      - <<: *log-mount
+        target: /vol/events_data/logging
+      - type: volume
+        source: awg_data
+        target: /vol/awg_control/agentrun
+        read_only: true
+        volume: {subpath: agentrun, nocopy: true}
+      - type: volume
+        source: awg_data
+        target: /vol/awg_control/dnsrun
+        read_only: true
+        volume: {subpath: dnsrun, nocopy: true}
+      - type: volume
+        source: awg_data
+        target: /vol/awg_control/proxy
+        read_only: true
+        volume: {subpath: proxy, nocopy: true}
+      - type: volume
+        source: events_data
+        target: /vol/events_data/eventrun
+        read_only: true
+        volume: {subpath: eventrun, nocopy: true}
+      - type: volume
+        source: events_data
+        target: /vol/events_data/panel_addresses
+        read_only: true
+        volume: {subpath: panel_addresses, nocopy: true}
+      - updater_data:/run/awg-webui-update:ro
     healthcheck:
       test: ["CMD", "/usr/local/bin/awg-edge", "check"]
       interval: 15s
@@ -327,18 +369,9 @@ networks:
           gateway: 172.29.172.1
 
 volumes:
-  # Private state. Docker seeds empty volumes from the respective images.
+  # One writer per volume. Readers mount only the required control directories.
   awg_data:
   web_data:
   events_data:
   warp_data:
-  # The panel may read these sockets and discovery files but cannot write them.
-  awg_control:
-  events_control:
-  # Separate writer/reader sets. Reuse these six volumes across migrations.
-  logging:
-  metrics:
-  port-run:
-  warp-control:
-  update-run:
-  restore:
+  updater_data:

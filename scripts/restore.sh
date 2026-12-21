@@ -20,20 +20,26 @@ from uuid import uuid4
 
 DOCKER = ("docker", "--host", "unix:///var/run/docker.sock")
 GROUPS = {
-    "awg_data": ("identity", "state", "dnsdata"),
-    "web_data": ("auth", "auth-key", "certificates", "caddy_config"),
+    "awg_data": ("identity", "state", "dnsdata", "proxy"),
+    "web_data": ("auth", "auth-key", "certificates", "caddy_config", "restore"),
     "events_data": ("events", "traffic"),
     "warp_data": ("wgcf-state", "masque-account", "masque-cache"),
-    "awg_control": ("proxy",),
-    "restore": ("restore",),
+    "updater_data": (),  # Never restore an updater transaction or socket.
 }
 SECTIONS = {name for names in GROUPS.values() for name in names}
-OPTIONAL = {"caddy_config", "masque-cache"}
+OPTIONAL = {"caddy_config", "masque-cache", "proxy", "restore"}
 # Docker seeds directories from the image only on an empty volume.
 EMPTY_DIRS = {
-    "awg_control": {"agentrun": (0, 10001, 0o750), "dnsrun": (10002, 10002, 0o750)},
-    "web_data": {"caddy_config": (0, 0, 0o755)},
-    "warp_data": {"masque-cache": (0, 0, 0o700)},
+    "awg_data": {
+        "agentrun": (0, 10001, 0o750), "metrics": (0, 10001, 0o750),
+        "dnsrun": (10002, 10002, 0o750), "proxy": (0, 0, 0o755),
+    },
+    "web_data": {"caddy_config": (0, 0, 0o755), "restore": (10001, 10001, 0o700)},
+    "events_data": {
+        "eventrun": (10001, 10001, 0o700), "panel_addresses": (10001, 10001, 0o700),
+        "port-run": (10001, 10001, 0o700), "logging": (10001, 10001, 0o755),
+    },
+    "warp_data": {"masque-cache": (0, 0, 0o700), "warp-control": (0, 0, 0o700)},
 }
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 SESSION_LABEL = "org.awg-webui.restore-session"
@@ -44,9 +50,9 @@ def docker_output(*args):
 
 
 @contextmanager
-def update_lock(root_fd):
+def update_lock(root_fd, name):
     try:
-        volume = os.open("awg-webui_update-run", DIRECTORY, dir_fd=root_fd)
+        volume = os.open(f"awg-webui_{name}", DIRECTORY, dir_fd=root_fd)
     except FileNotFoundError:
         yield  # Fresh restores and older deployments have no updater volume.
         return
@@ -142,9 +148,8 @@ def restore_metadata(fd, member):
 def restore_volume(archive, members, root_fd):
     folders = sorted(((parts, member) for parts, member in members if member.isdir()), key=lambda pair: len(pair[0]))
     for parts, _member in folders:
-        if parts:
-            with directory_at(root_fd, parts[:-1]) as directory:
-                os.mkdir(parts[-1], mode=0o700, dir_fd=directory)
+        with directory_at(root_fd, parts[:-1]) as directory:
+            os.mkdir(parts[-1], mode=0o700, dir_fd=directory)
     for parts, member in members:
         if member.isfile():
             with directory_at(root_fd, parts[:-1]) as directory:
@@ -177,10 +182,10 @@ def finish_group(volume, volume_fd, members):
 
 def restore(source, root, root_fd):
     declared = set(docker_output("compose", "-p", "awg-webui", "config", "--volumes").splitlines())
-    if not set(GROUPS) <= declared or declared.intersection(SECTIONS - {"restore"}):
-        raise ValueError("Restore requires the grouped AWG WebUI Compose file")
+    if declared != set(GROUPS):
+        raise ValueError("Restore requires the five-volume AWG WebUI Compose file")
     existing = set(docker_output("volume", "ls", "--format", "{{.Name}}").splitlines())
-    if conflicts := existing.intersection(f"awg-webui_{volume}" for volume in declared | SECTIONS):
+    if conflicts := {name for name in existing if name.startswith("awg-webui_")}:
         raise ValueError(f"Existing volumes. Refusing to overwrite: {', '.join(sorted(conflicts))}")
     with gzip.open(source, "rb") as compressed, tarfile.open(fileobj=compressed, mode="r:") as archive:
         members = validated_members(archive)
@@ -195,15 +200,12 @@ def restore(source, root, root_fd):
             try:
                 for volume, sections in GROUPS.items():
                     path = create_volume(volume, root, session)
-                    # The restore transaction directory remains a standalone volume.
-                    entries = [(parts[1:] if volume == "restore" else parts, member)
-                               for parts, member in members.items() if parts[0] in sections]
+                    entries = [(parts, member) for parts, member in members.items() if parts[0] in sections]
                     with directory_at(root_fd, path.relative_to(root).parts) as volume_fd:
                         if os.listdir(volume_fd):
                             raise ValueError(f"Expected an empty Docker volume: awg-webui_{volume}")
                         restore_volume(archive, entries, volume_fd)
-                        if volume != "restore":
-                            finish_group(volume, volume_fd, members)
+                        finish_group(volume, volume_fd, members)
                 os.link(staged_env.name, ".env", follow_symlinks=False)
             except Exception:
                 print("Any volumes created during this attempt have been left in place for inspection.", file=sys.stderr)
@@ -228,7 +230,7 @@ try:
     lock = os.open(volume_root, DIRECTORY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with update_lock(lock):
+        with update_lock(lock, "update-run"), update_lock(lock, "updater_data"):
             restore(Path(sys.argv[1]), volume_root, lock)
     finally:
         os.close(lock)

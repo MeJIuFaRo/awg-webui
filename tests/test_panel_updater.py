@@ -74,6 +74,25 @@ class PanelUpdateTest(unittest.TestCase):
         self.fail_up = set()
         self.fail_pull = False
         self.fail_tag = ""
+        self.web_volumes = [
+            {"type": "volume", "source": "web_data", "target": "/vol/web_data"},
+            {"type": "volume", "source": "updater_data", "target": "/run/awg-webui-update", "read_only": True},
+            {"type": "volume", "source": "events_data", "target": "/vol/events_data/logging",
+             "read_only": True, "volume": {"subpath": "logging", "nocopy": True}},
+            {"type": "volume", "source": "events_data", "target": "/vol/events_data/eventrun",
+             "read_only": True, "volume": {"subpath": "eventrun", "nocopy": True}},
+        ]
+        self.web_mounts = [{"Type": "volume", "Name": updater.PROJECT + "_" + m["source"],
+                            "Destination": m["target"], "RW": not m.get("read_only", False)}
+                           for m in self.web_volumes]
+        self.web_host = {
+            "Binds": [updater.PROJECT + "_web_data:/vol/web_data:rw",
+                      updater.PROJECT + "_updater_data:/run/awg-webui-update:ro"],
+            "Mounts": [{"Type": "volume", "Source": updater.PROJECT + "_events_data",
+                        "Target": m["target"], "ReadOnly": True,
+                        "VolumeOptions": {"Subpath": m["volume"]["subpath"], "NoCopy": True}}
+                       for m in self.web_volumes if "volume" in m],
+        }
         self.tags = dict.fromkeys(TARGETS.values(), PULLED_ID)
         self.journal = io.StringIO()
         capture = contextlib.redirect_stderr(self.journal)
@@ -101,7 +120,9 @@ class PanelUpdateTest(unittest.TestCase):
             if "config" in args:
                 services = {name: {} for name in ROLES}
                 services["unbound"] = {"image": "mvance/unbound:1.22.0"}
-                return json.dumps({"name": updater.PROJECT, "services": services})
+                services["web"]["volumes"] = self.web_volumes
+                volumes = {m["source"]: {"name": updater.PROJECT + "_" + m["source"]} for m in self.web_volumes}
+                return json.dumps({"name": updater.PROJECT, "services": services, "volumes": volumes})
             if "exec" in args:
                 self.assertEqual(args[-5:], ("exec", "-T", "web", "cat", "/web/release-version"))
                 return self.current
@@ -126,7 +147,9 @@ class PanelUpdateTest(unittest.TestCase):
                                  for name, image in self.running.items())
             return json.dumps([
                 {"Config": {"Labels": {"com.docker.compose.project": updater.PROJECT,
-                                       "com.docker.compose.service": name}, "Env": []}, "Mounts": []}
+                                       "com.docker.compose.service": name}, "Env": []},
+                 "Mounts": self.web_mounts if name == "web" else [],
+                 "HostConfig": self.web_host if name == "web" else {"Mounts": None}}
                 for name in self.running
             ])
         if args[:2] == ("image", "inspect"):
@@ -254,6 +277,56 @@ class PanelUpdateTest(unittest.TestCase):
             self.run_job("manual")
             self.docker.assert_not_called()
             self.fetch.assert_not_called()
+
+    def test_refuse_wrong_volume_scope_before_fetch(self):
+        for obj, key, value in (
+            (self.web_mounts[0], "RW", False),
+            (self.web_mounts[1], "RW", True),
+            (self.web_mounts[2], "RW", True),
+            (self.web_mounts[3], "Type", "bind"),
+            (self.web_host, "Mounts", None),
+            (self.web_host["Mounts"][1]["VolumeOptions"], "Subpath", "logging"),
+            (self.web_host["Mounts"][0]["VolumeOptions"], "Subpath", ""),
+            (self.web_host["Mounts"][1], "ReadOnly", False),
+            (self.web_host, "Mounts", [*self.web_host["Mounts"], {
+                "Type": "volume", "Source": updater.PROJECT + "_web_data", "Target": "/vol/web_data",
+                "VolumeOptions": {"Subpath": "auth", "NoCopy": True},
+            }]),
+        ):
+            with self.subTest(key=key, value=value), patch.dict(obj, {key: value}):
+                self.run_job("manual")
+                self.fetch.assert_not_called()
+                self.assertFalse(self.ups)
+
+    def test_volume_drift_after_apply_triggers_verified_rollback(self):
+        def altered(*args, **kwargs):
+            if len(self.ups) == 1 and args[:2] == ("container", "inspect"):
+                with patch.dict(self.web_mounts[2], RW=True):
+                    return self.run_docker(*args, **kwargs)
+            return self.run_docker(*args, **kwargs)
+        self.docker.side_effect = altered
+        self.run_job("rolled_back")
+        self.assertEqual(len(self.ups), 2)
+
+    def test_volume_drift_during_pull_aborts_before_apply(self):
+        def altered(*args, **kwargs):
+            if args[0] == "pull":
+                self.web_host["Mounts"][0]["VolumeOptions"]["Subpath"] = "events"
+            return self.run_docker(*args, **kwargs)
+        self.docker.side_effect = altered
+        self.run_job("manual")
+        self.assertFalse(self.ups)
+
+    def test_rollback_with_exposed_events_root_is_not_success(self):
+        self.fail_up = {1}
+        def altered(*args, **kwargs):
+            if len(self.ups) == 2 and args[:2] == ("container", "inspect"):
+                with patch.dict(self.web_host["Mounts"][0], VolumeOptions={}):
+                    return self.run_docker(*args, **kwargs)
+            return self.run_docker(*args, **kwargs)
+        self.docker.side_effect = altered
+        self.run_job("failed")
+        self.assertEqual(len(self.ups), 2)
 
     def test_success_for_latest_and_crlf(self):
         for source in (COMPOSE, COMPOSE.replace(b"\n", b"\r\n")):

@@ -15,6 +15,16 @@ import (
 	"time"
 )
 
+func TestControlDirKeepsExistingLegacyMount(t *testing.T) {
+	legacy, grouped := t.TempDir(), t.TempDir()
+	if got := controlDir(legacy, grouped); got != legacy {
+		t.Errorf("existing mount: got %q, want %q", got, legacy)
+	}
+	if got := controlDir(filepath.Join(legacy, "missing"), grouped); got != grouped {
+		t.Errorf("grouped layout: got %q, want %q", got, grouped)
+	}
+}
+
 func fixture(t *testing.T) config {
 	t.Helper()
 	secret, _ := keyPair()

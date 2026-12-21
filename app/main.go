@@ -34,6 +34,17 @@ func initializeWeb() error {
 	return initializeAccounts("/auth", "/auth-key", env("WEB_USERNAME", "admin"), os.Getenv("WEB_PASSWORD"))
 }
 
+// Docker attaches legacy volumes at these paths before the process starts.
+// Fall back only if the mount point is absent, never on a permissions error.
+func controlDir(legacy, grouped string) string {
+	if _, err := os.Stat(legacy); os.IsNotExist(err) {
+		return grouped
+	}
+	return legacy
+}
+
+var portSocket = controlDir("/run/awg-port", "/vol/events_data/port-run") + "/bind.sock"
+
 // Only events uses host networking. Keep service discovery and UDP socket
 // allocation here so the network agent needs no host privileges.
 func startHostServices() error {
@@ -45,7 +56,7 @@ func startHostServices() error {
 		return err
 	}
 	go func() {
-		if err := portbind.Serve(portbind.Path, port); err != nil {
+		if err := portbind.Serve(portSocket, port); err != nil {
 			log.Fatal("ERROR UDP socket listener: ", err)
 		}
 	}()
@@ -218,7 +229,7 @@ func run() error {
 			path = sockDNS
 		}
 		if os.Args[1] == "check-events" {
-			if err := portbind.Check(portbind.Path); err != nil {
+			if err := portbind.Check(portSocket); err != nil {
 				return err
 			}
 			path = eventSocket

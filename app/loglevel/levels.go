@@ -14,7 +14,13 @@ import (
 	"time"
 )
 
-const File = "/run/awg-logging/levels.json"
+// File returns the policy path for both dedicated and grouped mounts.
+func File() string {
+	if _, err := os.Stat("/run/awg-logging"); os.IsNotExist(err) {
+		return "/vol/events_data/logging/levels.json"
+	}
+	return "/run/awg-logging/levels.json"
+}
 
 const (
 	errLevel uint32 = 1 << iota
@@ -70,13 +76,14 @@ func read(path string) uint32 {
 // Start is called once per long-running process, never by CLI health checks.
 func Start() {
 	once.Do(func() {
-		mask.Store(read(File))
+		path := File()
+		mask.Store(read(path))
 		log.SetFlags(0) // Docker supplies the timestamp and container tag.
 		log.SetOutput(filtered{log.Writer()})
 		go func() {
 			ticker := time.NewTicker(time.Second)
 			for range ticker.C {
-				mask.Store(read(File))
+				mask.Store(read(path))
 			}
 		}()
 	})

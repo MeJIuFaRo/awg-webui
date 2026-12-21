@@ -1,9 +1,9 @@
 {
-  "version": "v0.9.1",
+  "version": "v0.9.2",
   "images": {
-    "web": "sha256:6f973fef871d8e73aa8e6dac74ba33eb367f4092cbfda01836392a6a52dbe9c0",
-    "awg": "sha256:8ea8a4e5e04af0942dc248718b9ecf9d63df982172a47cd1c3646ce131bd5110",
-    "warp": "sha256:94b8422ce9a11ba811603188accfb1c1f1d4445193d51f98480d552f410fd492",
-    "updater": "sha256:c6dd77c38254acfa03760176ab2a6c5e396daa6cdbb92b0a4d455d91f1ac0f17"
+    "web": "sha256:5304d2a99a05b56546ea2ef8816a93c9255b67a4fec7f6badfab58e582364b29",
+    "awg": "sha256:636ad7c618b27f94c5c3d779cd5568d1b35f5d8bd78459523b2e185675b8276f",
+    "warp": "sha256:b1abfd6f203e6ddddff6fe8172c8a452c8fd41bda343c50adeafe7d0dafbf596",
+    "updater": "sha256:38c11e3a5b04d5b686a4ec540d4de53afd58f91f5bf051467af9ed419cd62a10"
   }
 }

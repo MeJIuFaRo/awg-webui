@@ -217,7 +217,7 @@ func eventsMain() error {
 	if err != nil {
 		return err
 	}
-	j.levelFile = loglevel.File
+	j.levelFile = loglevel.File()
 	if err := j.publishLevels(); errors.Is(err, syscall.EROFS) {
 		// v0.6.0 Compose has a read-only root and no shared logging mount.
 		// Keep the journal and UDP socket service available during an image-only update.

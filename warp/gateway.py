@@ -21,7 +21,11 @@ from pathlib import Path
 
 DATA = Path("/var/lib/awg-warp")
 CLOUDFLARE = Path("/var/lib/cloudflare-warp")
-SOCKET = Path("/run/gateway/control.sock")
+# Older Compose files mount a separate volume directly at /run/gateway.
+CONTROL = Path("/run/gateway")
+if not CONTROL.is_dir():
+    CONTROL = Path("/vol/warp_data/warp-control")
+SOCKET = CONTROL / "control.sock"
 LOG_LEVELS_FILE = Path("/run/awg-logging/levels.json")
 LOG_LEVELS = frozenset(("DEBUG", "INFO", "WARNING", "ERROR"))
 DEFAULT_LOG_LEVELS = frozenset(("WARNING", "ERROR"))
