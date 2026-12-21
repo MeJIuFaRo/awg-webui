@@ -19,11 +19,22 @@ from uuid import uuid4
 
 
 DOCKER = ("docker", "--host", "unix:///var/run/docker.sock")
-VOLUMES = (
-    "identity", "state", "auth", "auth-key", "dnsdata", "certificates", "proxy",
-    "traffic", "wgcf-state", "masque-account", "events", "restore",
-)
-CACHE = "masque-cache"
+GROUPS = {
+    "awg_data": ("identity", "state", "dnsdata"),
+    "web_data": ("auth", "auth-key", "certificates", "caddy_config"),
+    "events_data": ("events", "traffic"),
+    "warp_data": ("wgcf-state", "masque-account", "masque-cache"),
+    "awg_control": ("proxy",),
+    "restore": ("restore",),
+}
+SECTIONS = {name for names in GROUPS.values() for name in names}
+OPTIONAL = {"caddy_config", "masque-cache"}
+# Docker seeds directories from the image only on an empty volume.
+EMPTY_DIRS = {
+    "awg_control": {"agentrun": (0, 10001, 0o750), "dnsrun": (10002, 10002, 0o750)},
+    "web_data": {"caddy_config": (0, 0, 0o755)},
+    "warp_data": {"masque-cache": (0, 0, 0o700)},
+}
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 SESSION_LABEL = "org.awg-webui.restore-session"
 
@@ -69,7 +80,7 @@ def validated_members(archive):
         if parts == (".env",):
             if not member.isfile():
                 raise ValueError("The archived .env must be a regular file")
-        elif parts[0] not in (*VOLUMES, CACHE) or (len(parts) == 1 and not member.isdir()):
+        elif parts[0] not in SECTIONS or (len(parts) == 1 and not member.isdir()):
             raise ValueError(f"Unexpected archive path: {member.name!r}")
         if parts == ("restore", ".restore-in-progress"):
             raise ValueError("The backup contains an interrupted configuration restore")
@@ -79,9 +90,9 @@ def validated_members(archive):
             parent = members.get(parts[:-1])
             if parent is None or not parent.isdir():
                 raise ValueError(f"Missing parent directory for {'/'.join(parts)!r}")
-    for volume in VOLUMES:
-        if (volume,) not in members:
-            raise ValueError(f"Missing volume in the backup: {volume}")
+    for section in SECTIONS - OPTIONAL:
+        if (section,) not in members:
+            raise ValueError(f"Missing volume in the backup: {section}")
     required = (".env", "identity/defaults.json", "state/peers.db", "auth/admin.json", "dnsdata/config.json")
     for name in required:
         member = members.get(tuple(name.split("/")))
@@ -150,15 +161,31 @@ def restore_volume(archive, members, root_fd):
             os.fsync(directory)
 
 
+def finish_group(volume, volume_fd, members):
+    for name, (uid, gid, mode) in EMPTY_DIRS.get(volume, {}).items():
+        if (name,) in members:
+            continue
+        os.mkdir(name, mode=0o700, dir_fd=volume_fd)
+        with directory_at(volume_fd, (name,)) as directory:
+            os.fchown(directory, uid, gid)
+            os.fchmod(directory, mode)
+            os.fsync(directory)
+    os.fchown(volume_fd, 0, 0)
+    os.fchmod(volume_fd, 0o755)
+    os.fsync(volume_fd)
+
+
 def restore(source, root, root_fd):
+    declared = set(docker_output("compose", "-p", "awg-webui", "config", "--volumes").splitlines())
+    if not set(GROUPS) <= declared or declared.intersection(SECTIONS - {"restore"}):
+        raise ValueError("Restore requires the grouped AWG WebUI Compose file")
     existing = set(docker_output("volume", "ls", "--format", "{{.Name}}").splitlines())
-    if conflicts := existing.intersection(f"awg-webui_{volume}" for volume in (*VOLUMES, CACHE)):
+    if conflicts := existing.intersection(f"awg-webui_{volume}" for volume in declared | SECTIONS):
         raise ValueError(f"Existing volumes. Refusing to overwrite: {', '.join(sorted(conflicts))}")
     with gzip.open(source, "rb") as compressed, tarfile.open(fileobj=compressed, mode="r:") as archive:
         members = validated_members(archive)
         while compressed.read(1024 * 1024):
             pass  # Read the gzip trailer and verify the checksum before creating volumes.
-        volumes = (*VOLUMES, CACHE) if (CACHE,) in members else VOLUMES
         with tempfile.NamedTemporaryFile(dir=".", prefix=".env.restore.") as staged_env:
             with archive.extractfile(members[(".env",)]) as env:
                 shutil.copyfileobj(env, staged_env)
@@ -166,13 +193,17 @@ def restore(source, root, root_fd):
             os.fsync(staged_env.fileno())
             session = uuid4().hex
             try:
-                for volume in volumes:
+                for volume, sections in GROUPS.items():
                     path = create_volume(volume, root, session)
-                    entries = [(parts[1:], member) for parts, member in members.items() if parts[0] == volume]
+                    # The restore transaction directory remains a standalone volume.
+                    entries = [(parts[1:] if volume == "restore" else parts, member)
+                               for parts, member in members.items() if parts[0] in sections]
                     with directory_at(root_fd, path.relative_to(root).parts) as volume_fd:
                         if os.listdir(volume_fd):
                             raise ValueError(f"Expected an empty Docker volume: awg-webui_{volume}")
                         restore_volume(archive, entries, volume_fd)
+                        if volume != "restore":
+                            finish_group(volume, volume_fd, members)
                 os.link(staged_env.name, ".env", follow_symlinks=False)
             except Exception:
                 print("Any volumes created during this attempt have been left in place for inspection.", file=sys.stderr)

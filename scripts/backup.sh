@@ -16,11 +16,15 @@ import tarfile
 
 DOCKER = ("docker", "--host", "unix:///var/run/docker.sock")
 COMPOSE = (*DOCKER, "compose", "-p", "awg-webui")
-VOLUMES = (
-    "identity", "state", "auth", "auth-key", "dnsdata", "certificates", "proxy",
-    "traffic", "wgcf-state", "masque-account", "events", "restore",
-)
-CACHE = "masque-cache"
+# Keep the original archive roots. Only proxy is persistent in awg_control.
+GROUPS = {
+    "awg_data": ("identity", "state", "dnsdata"),
+    "web_data": ("auth", "auth-key", "certificates", "caddy_config"),
+    "events_data": ("events", "traffic"),
+    "warp_data": ("wgcf-state", "masque-account", "masque-cache"),
+    "awg_control": ("proxy",),
+    "restore": ("restore",),
+}
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
@@ -66,28 +70,59 @@ def regular_or_directory(member):
     return member
 
 
+def volume_layout():
+    # Old volumes can still be present during the rollback window.
+    declared = set(docker_output("compose", "-p", "awg-webui", "config", "--volumes").splitlines())
+    # A replaced YAML file doesn't change the mounts of existing containers.
+    # Check stopped services too, before stopping anything or creating an archive.
+    ids = docker_output("ps", "-aq", "--filter", "label=com.docker.compose.project=awg-webui").split()
+    if ids:
+        rows = docker_output("container", "inspect", "--format", "{{json .Mounts}}", *ids)
+        mounted = {m["Name"] for row in rows.splitlines() for m in (json.loads(row) or [])
+                   if m["Type"] == "volume"}
+        if mounted - {f"awg-webui_{key}" for key in declared}:
+            raise ValueError("Container volumes differ from Compose. Use the installed layout for backup.")
+    sections = {name for names in GROUPS.values() for name in names}
+    if set(GROUPS) <= declared and not declared.intersection(sections - {"restore"}):
+        return GROUPS
+    if sections - {"caddy_config", "masque-cache"} <= declared and not declared.intersection(GROUPS.keys() - {"restore"}):
+        existing = set(docker_output("volume", "ls", "--format", "{{.Name}}").splitlines())
+        if "awg-webui_masque-cache" not in existing:
+            sections.discard("masque-cache")
+        return {name: (name,) for name in sorted(sections & declared)}
+    raise ValueError("Expected the grouped or legacy AWG WebUI volume layout")
+
+
 def backup(destination, root):
-    volumes = list(VOLUMES)
-    existing = docker_output("volume", "ls", "--format", "{{.Name}}").splitlines()
-    if f"awg-webui_{CACHE}" in existing:
-        volumes.append(CACHE)
-    paths = {volume: volume_path(volume, root) for volume in volumes}
+    volumes = volume_layout()
+    mounts = {volume: volume_path(volume, root) for volume in volumes}
     target = destination.resolve()
-    if any(path == target or path in target.parents for path in paths.values()):
+    if any(path == target or path in target.parents for path in mounts.values()):
         raise ValueError("Place the backup outside volumes being archived")
+    paths = {}
+    for volume, sections in volumes.items():
+        for section in sections:
+            path = mounts[volume] if section == volume else mounts[volume] / section
+            if section == "masque-cache" and not os.path.lexists(path):
+                continue
+            if path.is_symlink() or not path.is_dir():
+                raise ValueError(f"Expected a directory in volume {volume}: {section}")
+            paths[section] = path
 
     env = Path(".env").resolve(strict=True)
     if not env.is_file():
         raise ValueError("Expected a regular .env file")
+    # Compose can emit a blank line for an already stopped project.
     running = subprocess.check_output(
         (*COMPOSE, "ps", "--status", "running", "--services"), text=True
-    ).splitlines()
+    ).split()
 
     with destination.open("x+b") as output:
         inode = os.fstat(output.fileno())
         verified = False
         try:
-            subprocess.run((*COMPOSE, "stop"), check=True)
+            if running:
+                subprocess.run((*COMPOSE, "stop"), check=True)
             for volume in volumes:
                 if docker_output("ps", "-q", "--filter", f"volume=awg-webui_{volume}"):
                     raise ValueError(f"Volume is still in use: awg-webui_{volume}")
