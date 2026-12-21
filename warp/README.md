@@ -2,18 +2,18 @@
 
 Сервис `warp` для Linux amd64 получает IPv4 на `eth0` в сети `amnezia-dns-net` (`172.29.172.0/24`). В одном контейнере он запускает WireGuard или MASQUE. Порты шлюза в Compose не публикуются.
 
-| Назначение | Том | Путь в контейнере `warp` |
+| Назначение | Том и подкаталог | Путь в контейнере `warp` |
 |---|---|---|
-| Регистрация и конфигурация wgcf | `wgcf-state` | `/var/lib/awg-warp` |
-| Регистрация MASQUE | `masque-account` | `/var/lib/cloudflare-warp` |
-| Проверенный установочный пакет MASQUE | `masque-cache` | `/var/cache/awg-warp` |
+| Регистрация и конфигурация wgcf | `warp_data/wgcf-state` | `/var/lib/awg-warp` |
+| Регистрация MASQUE | `warp_data/masque-account` | `/var/lib/cloudflare-warp` |
+| Проверенный установочный пакет MASQUE | `warp_data/masque-cache` | `/var/cache/awg-warp` |
 | Управляющий сокет | `warp-control` | `/run/gateway` |
 
-Для локальной сборки используется `warp/Dockerfile` с контекстом в корне проекта. Сервису нужны `NET_ADMIN` и `NET_RAW`. Устройство `/dev/net/tun` требуется для MASQUE, модуль WireGuard ядра — для wgcf. В sysctls контейнера используются `net.ipv4.ip_forward=1`, `net.ipv4.conf.all.rp_filter=2`, `net.ipv4.conf.default.rp_filter=2` и `net.ipv6.conf.all.disable_ipv6=0`. Тома регистрации сохраняются при пересоздании контейнера. Агент AWG видит только том управления, смонтированный для чтения в `/run/warp`.
+Для локальной сборки используется `warp/Dockerfile` с контекстом в корне проекта. Сервису нужны `NET_ADMIN` и `NET_RAW`. Устройство `/dev/net/tun` требуется для MASQUE, модуль WireGuard ядра — для wgcf. В sysctls контейнера используются `net.ipv4.ip_forward=1`, `net.ipv4.conf.all.rp_filter=2`, `net.ipv4.conf.default.rp_filter=2` и `net.ipv6.conf.all.disable_ipv6=0`. Регистрации в `warp_data` сохраняются при пересоздании контейнера. Агент AWG видит только том управления, смонтированный для чтения в `/run/warp`.
 
 ## Клиент MASQUE
 
-При первом запуске MASQUE и после подтверждения условий Cloudflare шлюз загружает пакет `cloudflare-warp_2026.9.3927.0_amd64.deb` с `pkg.cloudflareclient.com` по HTTPS. Контрольная сумма SHA-256 в `gateway.py` взята из подписанного индекса Ubuntu noble репозитория Cloudflare. Шлюз проверяет и пакет из кеша `masque-cache`. Из проверенного архива извлекаются только `warp-svc` и `warp-cli`.
+При первом запуске MASQUE и после подтверждения условий Cloudflare шлюз загружает пакет `cloudflare-warp_2026.9.3927.0_amd64.deb` с `pkg.cloudflareclient.com` по HTTPS. Контрольная сумма SHA-256 в `gateway.py` взята из подписанного индекса Ubuntu noble репозитория Cloudflare. Шлюз проверяет и пакет из `warp_data/masque-cache`. Из проверенного архива извлекаются только `warp-svc` и `warp-cli`.
 
 ## Управление
 

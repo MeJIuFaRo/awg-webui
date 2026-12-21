@@ -70,14 +70,12 @@ services:
       WEB_LAN_IPS: "${WEB_LAN_IPS:-auto}"
       GOMEMLIMIT: 96MiB
     volumes:
-      - events:/events
+      - events_data:/vol/events_data
+      - events_control:/vol/events_control
       - logging:/run/awg-logging
-      - traffic:/traffic
-      - eventrun:/run/events
       - metrics:/run/metrics:ro
       - restore:/restore:ro
       - port-run:/run/awg-port
-      - panel_addresses:/panel
     healthcheck:
       test: ["CMD", "/app", "check-events"]
       interval: 10s
@@ -187,9 +185,7 @@ services:
     volumes:
       - warp-control:/run/gateway
       - logging:/run/awg-logging:ro
-      - wgcf-state:/var/lib/awg-warp
-      - masque-account:/var/lib/cloudflare-warp
-      - masque-cache:/var/cache/awg-warp
+      - warp_data:/vol/warp_data
     tmpfs: [/run/cloudflare-warp, /var/log/cloudflare-warp]
     healthcheck:
       test: ["CMD", "python3", "-I", "-B", "/opt/awg-warp/gateway.py", "check"]
@@ -230,13 +226,9 @@ services:
     read_only: true
     tmpfs: [/tmp, /run]
     volumes:
-      - identity:/secret
+      - awg_data:/vol/awg_data
+      - awg_control:/vol/awg_control
       - logging:/run/awg-logging:ro
-      - state:/state
-      - proxy:/proxy
-      - dnsdata:/dnsdata
-      - dnsrun:/run/dns
-      - agentrun:/run/agent
       - metrics:/run/metrics
       - port-run:/run/awg-port:ro
       - warp-control:/run/warp:ro
@@ -309,18 +301,12 @@ services:
     cap_add: [SETUID, SETGID, KILL, NET_BIND_SERVICE, DAC_READ_SEARCH]
     tmpfs: [/tmp, /run/awg-tls]
     volumes:
-      - auth:/auth
+      - web_data:/vol/web_data
       - logging:/run/awg-logging:ro
-      - auth-key:/auth-key
       - restore:/restore
-      - agentrun:/run/agent:ro
-      - dnsrun:/run/dns:ro
-      - eventrun:/run/events:ro
+      - awg_control:/vol/awg_control:ro
+      - events_control:/vol/events_control:ro
       - update-run:/run/awg-webui-update:ro
-      - proxy:/proxy:ro
-      - certificates:/data
-      - caddy_config:/config
-      - panel_addresses:/panel:ro
     healthcheck:
       test: ["CMD", "/usr/local/bin/awg-edge", "check"]
       interval: 15s
@@ -341,26 +327,18 @@ networks:
           gateway: 172.29.172.1
 
 volumes:
-  update-run:
-  events:
+  # Private state. Docker seeds empty volumes from the respective images.
+  awg_data:
+  web_data:
+  events_data:
+  warp_data:
+  # The panel may read these sockets and discovery files but cannot write them.
+  awg_control:
+  events_control:
+  # Separate writer/reader sets. Reuse these six volumes across migrations.
   logging:
-  eventrun:
-  traffic:
   metrics:
-  restore:
-  state:
-  identity:
-  auth:
-  auth-key:
-  dnsdata:
-  dnsrun:
-  agentrun:
   port-run:
-  proxy:
-  panel_addresses:
-  certificates:
-  caddy_config:
   warp-control:
-  wgcf-state:
-  masque-account:
-  masque-cache:
+  update-run:
+  restore:

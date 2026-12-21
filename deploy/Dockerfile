@@ -42,25 +42,43 @@ RUN --network=none --mount=type=cache,target=/root/.cache/go-build \
     sed -i '/^again:$/a\    listenNet := hostListeners(uport)' conn/bind_std.go && \
     CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /amneziawg-go .
 
+# Either side may be the first to mount the empty control volume.
+FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS control-layout
+WORKDIR /vol/awg_control
+RUN mkdir agentrun dnsrun proxy && chown 0:10001 agentrun && chown 10002:10002 dnsrun \
+    && chmod 0750 agentrun dnsrun
+
 FROM amneziavpn/amneziawg-go:3.1.20261116@sha256:e6ac67745f024e3e41a4897b8e72f090cd15c375e42c7e3e6f9c981e057edafd AS agent
-RUN mkdir -p /secret /state /proxy /dnsdata /run/dns /run/agent /run/metrics \
-    && chown 10002:10002 /dnsdata /run/dns && chmod 0700 /secret /state /dnsdata \
-    && chown 0:10001 /run/agent /run/metrics && chmod 0750 /run/agent /run/metrics /run/dns
+COPY --from=control-layout /vol/awg_control /vol/awg_control
+RUN mkdir -p /vol/awg_data/identity /vol/awg_data/state /vol/awg_data/dnsdata /run/metrics \
+    && chown 10002:10002 /vol/awg_data/dnsdata && chmod 0700 /vol/awg_data/* \
+    && chown 0:10001 /run/metrics && chmod 0750 /run/metrics \
+    && ln -s /vol/awg_data/identity /secret && ln -s /vol/awg_data/state /state \
+    && ln -s /vol/awg_data/dnsdata /dnsdata && ln -s /vol/awg_control/proxy /proxy
 COPY --from=udp-build /amneziawg-go /usr/bin/amneziawg-go
 COPY --from=dns-build /dnsd /dnsd
 COPY licenses/ /usr/share/doc/awg-webui/licenses/
 COPY LICENSE docs/THIRD_PARTY_NOTICES.md /usr/share/doc/awg-webui/
 COPY --from=app-build /app /app
-ENTRYPOINT ["/app","agent"]
+# /run is tmpfs. Set up aliases after mounting it and keep legacy socket mounts intact.
+ENTRYPOINT ["/bin/sh", "-ec", "test -d /run/agent || ln -s /vol/awg_control/agentrun /run/agent; test -d /run/dns || ln -s /vol/awg_control/dnsrun /run/dns; exec /app agent"]
 
 FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS web
 COPY --from=caddy-bin /usr/bin/caddy /usr/bin/caddy
 COPY --from=edge-build /awg-edge /usr/local/bin/awg-edge
-RUN mkdir -p /data /config /run/awg-tls
+COPY --from=control-layout /vol/awg_control /vol/awg_control
+RUN mkdir -p /vol/web_data/certificates /vol/web_data/caddy_config /run/awg-tls \
+    && ln -s /vol/web_data/certificates /data && ln -s /vol/web_data/caddy_config /config \
+    && ln -s /vol/awg_control/proxy /proxy && ln -s /vol/awg_control/agentrun /run/agent \
+    && ln -s /vol/awg_control/dnsrun /run/dns
 RUN mkdir -p /run/awg-logging && chown 10001:10001 /run/awg-logging && chmod 0755 /run/awg-logging
-RUN for dir in /auth /auth-key /restore /traffic /events /run/events /run/awg-port /panel; do \
+RUN for dir in /vol/web_data/auth /vol/web_data/auth-key /restore /run/awg-port \
+        /vol/events_data/traffic /vol/events_data/events /vol/events_control/eventrun /vol/events_control/panel_addresses; do \
       mkdir -p "$dir" && chown 10001:10001 "$dir" && chmod 0700 "$dir" || exit 1; \
-    done
+    done \
+    && ln -s /vol/web_data/auth /auth && ln -s /vol/web_data/auth-key /auth-key \
+    && ln -s /vol/events_data/traffic /traffic && ln -s /vol/events_data/events /events \
+    && ln -s /vol/events_control/eventrun /run/events && ln -s /vol/events_control/panel_addresses /panel
 COPY licenses/ /usr/share/doc/awg-webui/licenses/
 COPY LICENSE docs/THIRD_PARTY_NOTICES.md /usr/share/doc/awg-webui/
 COPY --from=app-build /app /app

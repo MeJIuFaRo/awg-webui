@@ -60,14 +60,32 @@ class TopologyTest(unittest.TestCase):
                 self.assertEqual(services["events"]["image"], services["web"]["image"])
                 self.assertEqual(services["unbound"]["image"], "mvance/unbound:1.22.0")
                 self.assertNotIn("WARP_MODE", services["warp"].get("environment", {}))
-                self.assertTrue({"masque-account", "wgcf-state", "warp-control"} <= mounts(services["warp"]).keys())
+
+    def test_twelve_volumes_and_writers(self):
+        # Each volume has a single writer. Sharing any more would give a
+        # service access to unrelated credentials or writable control sockets.
+        access = {
+            "awg_data": ("awg", set()), "web_data": ("web", set()),
+            "events_data": ("events", set()), "warp_data": ("warp", set()),
+            "awg_control": ("awg", {"web"}), "events_control": ("events", {"web"}),
+            "logging": ("events", SERVICES - {"events"}), "metrics": ("awg", {"events"}),
+            "port-run": ("events", {"awg"}), "warp-control": ("warp", {"awg"}),
+            "update-run": ("updater", {"web"}), "restore": ("web", {"events"}),
+        }
+        for build in (False, True):
+            services = stack(build)
+            for name, service in services.items():
+                volumes = [m for m in service.get("volumes", []) if m["type"] == "volume"]
+                expected = {v: name != w for v, (w, r) in access.items() if name == w or name in r}
+                self.assertEqual(len(volumes), len(expected), name)
+                self.assertEqual({m["source"]: m.get("read_only", False) for m in volumes}, expected, name)
+                for m in volumes:
+                    if m["source"].endswith(("_data", "_control")):
+                        self.assertEqual(m["target"], "/vol/" + m["source"])
+                        self.assertFalse(m.get("volume", {}).get("nocopy", False))
 
     def test_service_boundaries(self):
         services = stack(False)
-        users = lambda volume: {s for s, config in services.items() if volume in mounts(config)}
-        self.assertEqual(users("traffic"), {"events"})
-        self.assertEqual(users("events"), {"events"})
-        self.assertEqual(users("logging"), SERVICES)
         for name, service in services.items():
             policy = mounts(service)["logging"]
             self.assertEqual(policy["target"], "/run/awg-logging")
@@ -76,11 +94,6 @@ class TopologyTest(unittest.TestCase):
         self.assertEqual(command[:2], ["/bin/bash", "-ec"])
         subprocess.run(["bash", "-n"], input=command[2].replace("$$", "$"), text=True, check=True)
         self.assertIn("control-interface: /opt/unbound/etc/unbound/var/awg-log.sock", command[2])
-        self.assertEqual(users("metrics"), {"events", "awg"})
-        self.assertEqual(users("agentrun"), {"web", "awg"})
-        self.assertEqual(users("auth"), {"web"})
-        self.assertEqual(users("auth-key"), {"web"})
-        self.assertEqual(users("update-run"), {"updater", "web"})
         for name in ("web", "updater"):
             control = mounts(services[name])["update-run"]
             self.assertEqual(control["target"], "/run/awg-webui-update")
@@ -96,18 +109,6 @@ class TopologyTest(unittest.TestCase):
         self.assertEqual(set(binds), {"/var/run/docker.sock", "/project/docker-compose.yaml"})
         self.assertEqual(binds["/var/run/docker.sock"]["source"], "/var/run/docker.sock")
         self.assertTrue(binds["/project/docker-compose.yaml"]["read_only"])
-        self.assertEqual(users("identity"), {"awg"})
-        self.assertEqual(users("dnsdata"), {"awg"})
-        self.assertEqual(users("certificates"), {"web"})
-        self.assertEqual(users("caddy_config"), {"web"})
-        self.assertEqual(users("proxy"), {"awg", "web"})
-        self.assertEqual(users("panel_addresses"), {"events", "web"})
-        for volume in ("proxy", "panel_addresses"):
-            self.assertTrue(mounts(services["web"])[volume]["read_only"])
-        self.assertEqual(users("warp-control"), {"awg", "warp"})
-        self.assertEqual(users("restore"), {"events", "web"})
-        for name in ("metrics", "restore"):
-            self.assertTrue(mounts(services["events"])[name]["read_only"])
         self.assertEqual({s for s, c in services.items() if c.get("network_mode") == "host"}, {"events"})
         self.assertEqual({s for s, c in services.items() if c.get("ports")}, {"web"})
         self.assertEqual({(p["target"], str(p["published"]), p["protocol"]) for p in services["web"]["ports"]},

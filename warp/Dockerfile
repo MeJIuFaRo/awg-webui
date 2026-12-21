@@ -17,5 +17,11 @@ RUN set -eu; \
 
 COPY LICENSE docs/THIRD_PARTY_NOTICES.md /usr/share/doc/awg-webui/
 COPY licenses/wgcf.txt /usr/share/doc/awg-webui/licenses/
+# Keep the paths used by wgcf and the Cloudflare daemon, including its registration.
+RUN install -d -m 0700 /vol/warp_data/wgcf-state /vol/warp_data/masque-account /vol/warp_data/masque-cache \
+    && rmdir /var/lib/awg-warp /var/lib/cloudflare-warp \
+    && ln -s /vol/warp_data/wgcf-state /var/lib/awg-warp \
+    && ln -s /vol/warp_data/masque-account /var/lib/cloudflare-warp \
+    && ln -s /vol/warp_data/masque-cache /var/cache/awg-warp
 COPY warp/gateway.py /opt/awg-warp/gateway.py
 ENTRYPOINT ["python3", "-I", "-B", "/opt/awg-warp/gateway.py"]
