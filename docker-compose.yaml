@@ -278,6 +278,13 @@ services:
   web:
     <<: *runtime
     image: mejiufaro/awg-webui:latest
+    labels:
+      org.awg-webui.endpoint: "${SERVER_HOST:-auto}"
+      org.awg-webui.staging: "${ACME_STAGING:-false}"
+      org.awg-webui.lan: "${WEB_LAN_IPS:-auto}"
+    # One supervisor for Caddy and the unprivileged loopback panel.
+    user: "0:10001"
+    command: ["panel"]
     logging:
       driver: syslog
       options: {<<: *log-options, tag: awg-ui-web}
@@ -285,7 +292,12 @@ services:
       events: {condition: service_healthy}
       awg: {condition: service_healthy}
     networks: [admin]
+    ports:
+      - "80:80/tcp"
+      - "443:443/tcp"
     environment:
+      XDG_DATA_HOME: /data
+      XDG_CONFIG_HOME: /config
       AWG_UI_LANG: "${lang:-EN}"
       AWG_COMPOSE_PROJECT: "${COMPOSE_PROJECT_NAME:-awg-webui}"
       WEB_USERNAME: "${WEB_USERNAME:-admin}"
@@ -294,7 +306,8 @@ services:
       GOGC: "60"
     read_only: true
     cap_drop: [ALL]
-    group_add: ["10002"]
+    cap_add: [SETUID, SETGID, KILL, NET_BIND_SERVICE, DAC_READ_SEARCH]
+    tmpfs: [/tmp, /run/awg-tls]
     volumes:
       - auth:/auth
       - logging:/run/awg-logging:ro
@@ -304,33 +317,7 @@ services:
       - dnsrun:/run/dns:ro
       - eventrun:/run/events:ro
       - update-run:/run/awg-webui-update:ro
-    healthcheck:
-      test: ["CMD", "/app", "check-web"]
-      start_period: 15s
-      start_interval: 1s
-      interval: 10s
-      timeout: 5s
-
-  edge:
-    <<: *runtime
-    labels:
-      org.awg-webui.endpoint: "${SERVER_HOST:-auto}"
-      org.awg-webui.staging: "${ACME_STAGING:-false}"
-      org.awg-webui.lan: "${WEB_LAN_IPS:-auto}"
-    image: mejiufaro/awg-webui-edge:latest
-    logging:
-      driver: syslog
-      options: {<<: *log-options, tag: awg-ui-edge}
-    depends_on:
-      events: {condition: service_healthy}
-      web: {condition: service_healthy}
-    networks: [admin]
-    ports:
-      - "80:80/tcp"
-      - "443:443/tcp"
-    volumes:
       - proxy:/proxy:ro
-      - logging:/run/awg-logging:ro
       - certificates:/data
       - caddy_config:/config
       - panel_addresses:/panel:ro

@@ -7,10 +7,10 @@ set -euo pipefail
 [[ "$GITHUB_SHA" == "$(git rev-parse HEAD)" ]]
 repo=$GITHUB_REPOSITORY
 out=$RUNNER_TEMP/release
+[[ "$(python3 -B scripts/release.py)" == "tag=$TAG" ]]
 python3 -B scripts/release.py --compose | cmp - "$out/docker-compose.yaml"
 cmp config/.env.example "$out/env.example"
 (cd "$out" && sha256sum --check SHA256SUMS)
-[[ "$(python3 -B scripts/release.py)" == "tag=$TAG" ]]
 
 # Never reuse a tag on another commit, even if a run was retried later.
 ref=$(gh api "repos/$repo/git/matching-refs/tags/$TAG" \

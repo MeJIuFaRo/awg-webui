@@ -1,4 +1,4 @@
-"""Manual Linux Docker test: python3 tests/updater_integration.py awg-webui/updater:rc080-..."""
+"""Manual Linux Docker test: python3 tests/updater_integration.py awg-webui/updater:local"""
 import json
 import os
 from pathlib import Path
@@ -14,7 +14,7 @@ import time
 PROJECT = "awgqa08" + secrets.token_hex(8)
 OWNER = "org.awg-webui.qa"
 LABEL = OWNER + "=" + PROJECT
-ROLES = ("web", "awg", "edge", "warp", "updater")
+ROLES = ("web", "awg", "warp", "updater")
 SERVICES = {*ROLES, "events", "unbound"}
 OLD, BAD, GOOD = "v0.8.0", "v0.8.1", "v0.8.2"
 RUN = "/run/awg-webui-update"
@@ -141,7 +141,7 @@ def test_stack(directory, ids):
 
     def verify(version):
         containers = owned_containers()
-        require(len(containers) == 7, "unexpected container count")
+        require(len(containers) == len(SERVICES), "unexpected container count")
         services = {}
         for item in containers:
             labels = item["Config"]["Labels"]
@@ -200,7 +200,7 @@ def cleanup():
 
 
 def main(base):
-    require(re.fullmatch(r"awg-webui/updater:rc080-[a-zA-Z0-9_.-]+", base), "expected local rc080 image")
+    require(re.fullmatch(r"awg-webui/updater:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}", base), "expected local updater image")
     docker("image", "inspect", "--format", "{{.Id}}", base)
     require(PROJECT not in docker("ps", "-a", "--format", "{{.Names}} {{.Labels}}")
             and PROJECT not in docker("volume", "ls", "-q")

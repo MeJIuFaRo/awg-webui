@@ -56,5 +56,78 @@
       });
     }
   }
-  window.AWGFields = {bind};
+
+  // Keep the selected File in this dialog only. The vendor emits a name,
+  // then clears the native input before FormData can read it.
+  function bindFile(drop, name, enabled = () => true) {
+    const {tr} = window.AWGI18n;
+    const form = drop.closest('form');
+    const dialog = form.closest('dialog');
+    const error = form.querySelector('.form-error');
+    const root = drop.shadowRoot;
+    const zone = root.querySelector('.zone');
+    const input = root.querySelector('input[type=file]');
+    const reset = root.querySelector('.reset');
+    const heading = drop.parentElement.querySelector('.field-label')?.textContent;
+    const prefix = heading ? heading + '. ' : '';
+    const label = drop.getAttribute('label');
+    zone.setAttribute('aria-label', prefix + label);
+    zone.ariaDescribedByElements = [...drop.parentElement.querySelectorAll('small'), error];
+    root.querySelector('.demo-pill').remove();
+    root.querySelector('.fname').textContent = '';
+    root.querySelector('.impact-doc span').textContent = '';
+    root.querySelector('.sub').textContent = tr('или перетащите его сюда','or drag it here');
+    reset.textContent = tr('Убрать файл','Remove file');
+    if (prefix) reset.setAttribute('aria-label', prefix + reset.textContent);
+    for (const part of ['lbl','sub','fname','reset','impact-doc','uploaded','idle-copy','chk']) {
+      root.querySelector('.' + part).part.add(part);
+    }
+    input.tabIndex = -1;
+    input.setAttribute('aria-hidden', 'true');
+    // The vendor opens the picker for any Enter/Space inside the zone.
+    reset.addEventListener('keydown', event => {
+      if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+    });
+
+    let file;
+    function selectFile(next) {
+      file = next;
+      error.textContent = '';
+      drop.toggleAttribute('data-selected', !!file);
+      zone.setAttribute('aria-label', prefix + (file
+        ? tr(`Выбран файл ${file.name}. Выбрать другой файл`,`Selected file ${file.name}. Choose a different file`)
+        : label));
+    }
+    input.addEventListener('change', () => {
+      if (input.files.length) selectFile(input.files[0]);
+    }, true);
+    zone.addEventListener('drop', event => {
+      const files = event.dataTransfer?.files;
+      if (files?.length === 1) return selectFile(files[0]);
+      // Suppress Sakuga's demo filename for links, text and empty drops.
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      drop.setHover(false);
+      drop.reset();
+      selectFile(null);
+      error.textContent = tr('Перетащите один текстовый файл.','Drop one text file.');
+      window.AWGMotion.result(error, true);
+    }, true);
+    reset.addEventListener('click', () => {
+      selectFile(null);
+      zone.focus();
+    });
+    form.addEventListener('formdata', event => {
+      if (file && enabled()) event.formData.set(name, file);
+    });
+    dialog.addEventListener('close', () => {
+      file = null;
+      // The shared Sakuga clock retains registered back canvases.
+      const canvas = root.querySelector('canvas.back');
+      canvas.remove();
+      canvas.width = canvas.height = 0;
+    }, {once: true});
+  }
+
+  window.AWGFields = {bind, bindFile};
 })();

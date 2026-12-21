@@ -4,7 +4,7 @@ import os
 import subprocess
 import unittest
 
-SERVICES = {"events", "web", "edge", "awg", "unbound", "warp", "updater"}
+SERVICES = {"events", "web", "awg", "unbound", "warp", "updater"}
 
 
 def stack(build, **overrides):
@@ -31,7 +31,7 @@ class TopologyTest(unittest.TestCase):
                 self.assertEqual(services["web"]["environment"]["AWG_COMPOSE_PROJECT"], project)
                 self.assertEqual(services["awg"]["container_name"], "amnezia-awg2")
                 self.assertEqual(services["unbound"]["container_name"], "amnezia-dns")
-                for name in ("web", "edge", "events", "warp", "updater"):
+                for name in ("web", "events", "warp", "updater"):
                     self.assertNotIn("container_name", services[name])
 
     def test_panel_language(self):
@@ -41,7 +41,7 @@ class TopologyTest(unittest.TestCase):
                 self.assertEqual(services["web"]["environment"]["AWG_UI_LANG"], expected)
                 self.assertNotIn("AWG_UI_LANG", services["events"].get("environment", {}))
 
-    def test_seven_persistent_services(self):
+    def test_six_persistent_services(self):
         for build in (False, True):
             with self.subTest(build=build):
                 services = stack(build)
@@ -98,13 +98,21 @@ class TopologyTest(unittest.TestCase):
         self.assertTrue(binds["/project/docker-compose.yaml"]["read_only"])
         self.assertEqual(users("identity"), {"awg"})
         self.assertEqual(users("dnsdata"), {"awg"})
-        self.assertEqual(users("certificates"), {"edge"})
+        self.assertEqual(users("certificates"), {"web"})
+        self.assertEqual(users("caddy_config"), {"web"})
+        self.assertEqual(users("proxy"), {"awg", "web"})
+        self.assertEqual(users("panel_addresses"), {"events", "web"})
+        for volume in ("proxy", "panel_addresses"):
+            self.assertTrue(mounts(services["web"])[volume]["read_only"])
         self.assertEqual(users("warp-control"), {"awg", "warp"})
         self.assertEqual(users("restore"), {"events", "web"})
         for name in ("metrics", "restore"):
             self.assertTrue(mounts(services["events"])[name]["read_only"])
         self.assertEqual({s for s, c in services.items() if c.get("network_mode") == "host"}, {"events"})
-        self.assertEqual({s for s, c in services.items() if c.get("ports")}, {"edge"})
+        self.assertEqual({s for s, c in services.items() if c.get("ports")}, {"web"})
+        self.assertEqual({(p["target"], str(p["published"]), p["protocol"]) for p in services["web"]["ports"]},
+                         {(80, "80", "tcp"), (443, "443", "tcp")})
+        self.assertEqual(set(services["web"]["networks"]), {"admin"})
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ ENV = Path("/project/.env")
 TEMPLATE = Path(__file__).with_name("docker-compose.yaml")
 PROJECT = os.environ.get("AWG_COMPOSE_PROJECT", "awg-webui")
 REPO = "MeJIuFaRo/awg-webui"
-ROLES = {"web": "web", "events": "web", "awg": "awg", "warp": "warp", "edge": "edge", "updater": "updater"}
+ROLES = {"web": "web", "events": "web", "awg": "awg", "warp": "warp", "updater": "updater"}
 SERVICES = (*ROLES, "unbound")
 IMAGES = {role: "mejiufaro/awg-webui" + ("" if role == "web" else "-" + role)
           for role in dict.fromkeys(ROLES.values())}
@@ -230,20 +230,33 @@ def snapshot():
     return source, sha256(env).digest()
 
 
+def container_ids():
+    # Include stopped containers and services removed from the current template.
+    # A worker has no Compose project label, so it is excluded during self-update.
+    ids = docker("container", "ls", "--all", "--quiet", "--no-trunc", "--filter",
+                 f"label=com.docker.compose.project={PROJECT}").splitlines()
+    if len(ids) != len(SERVICES) or any(not re.fullmatch("[0-9a-f]{64}", i) for i in ids):
+        raise ValueError
+    return ids
+
+
 def verify_runtime():
     # Refuse to apply unapplied .env edits or an installation from another project.
     config = json.loads(compose("config", "--format", "json"))
     if config["name"] != PROJECT or set(config["services"]) != set(SERVICES):
         raise ManualUpdate
-    ids = compose("ps", "--quiet", *SERVICES).splitlines()
-    if len(ids) != len(SERVICES) or any(not re.fullmatch("[0-9a-f]{64}", i) for i in ids):
-        raise ManualUpdate
+    try:
+        ids = container_ids()
+    except ValueError as error:
+        raise ManualUpdate from error
+    seen = set()
     for container in json.loads(docker("container", "inspect", *ids)):
         live = container["Config"]
         labels = live["Labels"]
         name = labels["com.docker.compose.service"]
-        if labels["com.docker.compose.project"] != PROJECT or name not in SERVICES:
+        if labels["com.docker.compose.project"] != PROJECT or name not in SERVICES or name in seen:
             raise ManualUpdate
+        seen.add(name)
         desired = config["services"][name]
         current = dict(item.split("=", 1) for item in live["Env"] if "=" in item)
         if any(current.get(k) != v for k, v in desired.get("environment", {}).items()):
@@ -261,13 +274,13 @@ def verify_runtime():
                 expected = installation_file() if target == str(COMPOSE) else mount["source"]
                 if actual.get("Source") != expected:
                     raise ManualUpdate
+    if seen != set(SERVICES):
+        raise ManualUpdate
     return config["services"]["unbound"]["image"]
 
 
 def active():
-    ids = compose("ps", "--quiet", *SERVICES).splitlines()
-    if len(ids) != len(SERVICES) or any(not re.fullmatch("[0-9a-f]{64}", i) for i in ids):
-        raise ValueError
+    ids = container_ids()
     fields = ('{{index .Config.Labels "com.docker.compose.service"}} {{.Image}} '
               '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}')
     result = {}

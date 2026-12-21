@@ -1,5 +1,5 @@
-// The edge image supervises the stock Caddy process. Caddy is still the
-// only TLS listener and the only ACME client; the admin API stays disabled.
+// The web container supervises the loopback API and Caddy together.
+// Caddy is the only public listener and its admin API stays disabled.
 package main
 
 import (
@@ -13,12 +13,9 @@ import (
 	"log"
 	"net"
 	"os"
-	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/MeJIuFaRo/awg-webui/loglevel"
@@ -57,6 +54,8 @@ func newSite(data, host, config string) (site, error) {
 	}
 	s.managed = filepath.Join(data, "caddy", "certificates", issuer+"-directory", host, host)
 	s.pem = filepath.Join(data, "awg-webui", "fallback.pem")
+	// Older awg agents share their Caddyfile with the combined panel.
+	config = strings.ReplaceAll(config, "reverse_proxy web:8080", "reverse_proxy 127.0.0.1:8080")
 	config = strings.Replace(config, "\n tls {", "\n"+accessLog+" tls {", 1)
 	// Keep automation enabled even while a manually loaded certificate is selected.
 	s.normal = strings.Replace(config, "auto_https disable_redirects", "auto_https disable_redirects ignore_loaded_certs", 1) + "\n:443 {\n respond 404\n}\n"
@@ -167,6 +166,7 @@ func (m *monitor) check(now time.Time, probe func(time.Time) (*x509.Certificate,
 	if err != nil {
 		return "", err
 	}
+	renew := cert.NotAfter.Add(-30 * 24 * time.Hour)
 	if live != nil && live.Equal(cert) {
 		if m.fallback == nil {
 			loglevel.Infof("self-signed fallback active for %s, SHA256 %X", m.host, sha256.Sum256(cert.Raw))
@@ -180,88 +180,20 @@ func (m *monitor) check(now time.Time, probe func(time.Time) (*x509.Certificate,
 			return m.normal, nil
 		}
 		if now.Before(m.refresh) {
+			// Returning from manual mode can reuse a fallback close to renewal.
+			if renew.Before(m.refresh) {
+				m.refresh = renew
+			}
 			return "", nil
 		}
 	}
 	// A weekly restart also re-arms Caddy's finite ACME retry cycle.
 	m.fallback = nil
 	m.refresh = now.Add(7 * 24 * time.Hour)
-	renew := cert.NotAfter.Add(-30 * 24 * time.Hour)
 	if renew.Before(m.refresh) {
 		m.refresh = renew
 	}
 	return m.backupConfig, nil
-}
-
-// Caddy shares its certificate cache across config reloads. A fresh process
-// on a mode change discards expired leaves and restarts any cancelled ACME
-// renewal. Ordinary renewals are handled in place by Caddy as usual.
-func supervise(s site) error {
-	events := make(chan os.Signal, 2)
-	signal.Notify(events, syscall.SIGTERM, syscall.SIGINT)
-	defer signal.Stop(events)
-	m := monitor{site: s, nextCheck: time.Now().Add(initialWait)}
-	ticker := time.NewTicker(pollInterval)
-	defer ticker.Stop()
-	logs := caddyLogs{output: os.Stderr, enabled: loglevel.Enabled}
-	// Keep diagnostic handshakes independent of the monitor and its ACME timers.
-	probe := s.probe
-	loglevel.Diagnostics(func() {
-		if report := logs.summary(probe); report != "" {
-			loglevel.Debugf("%s", report)
-		}
-	})
-	config := s.normal
-	for {
-		cmd := exec.Command("caddy", "run", "--config", "-")
-		active := config
-		cmd.Stdin = strings.NewReader(config)
-		done, err := logs.start(cmd)
-		if err != nil {
-			return err
-		}
-		config = ""
-		for config == "" {
-			select {
-			case err := <-done:
-				return err
-			case sig := <-events:
-				if err := cmd.Process.Signal(sig); err != nil {
-					return err
-				}
-				return <-done
-			case now := <-ticker.C:
-				next, err := m.check(now, s.probe)
-				if err != nil {
-					log.Printf("WARNING TLS fallback: %v", err)
-					continue
-				}
-				config = next
-				if !s.lan.renew.IsZero() && !now.Before(s.lan.renew) {
-					if err := s.lan.certificate(now); err != nil {
-						log.Printf("WARNING LAN certificate: %v", err)
-						s.lan.renew = now.Add(time.Hour)
-					} else if config == "" {
-						config = active
-					}
-				}
-			}
-		}
-		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
-			return err
-		}
-		// An open request must not block certificate recovery indefinitely.
-		select {
-		case <-done:
-		case <-events:
-			return <-done
-		case <-time.After(5 * time.Second):
-			if err := cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-				return err
-			}
-			<-done
-		}
-	}
 }
 
 func run() error {
@@ -278,21 +210,24 @@ func run() error {
 		return fmt.Errorf("edge configuration: %w", err)
 	}
 	if len(os.Args) == 2 && os.Args[1] == "check" {
+		if err := checkPanel(); err != nil {
+			return err
+		}
 		now := time.Now()
+		if pair := s.storedPair(now); pair != nil {
+			clear(pair.data)
+			if s.presentsManual(pair.leaf) {
+				return nil
+			}
+		}
 		cert, trusted := s.probe(now)
 		if trusted {
 			return nil
 		}
-		if info, err := os.Lstat(s.pem); cert != nil && err == nil && info.Mode() == 0600 {
-			data, err := os.ReadFile(s.pem)
-			if err == nil {
-				expected := reusableFallback(data, s.host, now)
-				if expected != nil && cert.Equal(expected) {
-					return nil
-				}
-			}
+		if s.isFallback(cert, now) {
+			return nil
 		}
-		return errors.New("no usable managed or fallback TLS certificate")
+		return errors.New("no usable TLS certificate")
 	}
 	loglevel.Start()
 	ips, err := paneladdr.Read()

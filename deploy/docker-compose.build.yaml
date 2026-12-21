@@ -9,10 +9,6 @@ services:
     image: awg-webui/updater:local
     build: {context: ., dockerfile: deploy/Dockerfile.updater}
     pull_policy: build
-  edge:
-    image: awg-webui/edge:local
-    build: {context: ., dockerfile: deploy/Dockerfile, target: edge}
-    pull_policy: build
   warp:
     image: awg-webui/warp:local
     build: {context: ., dockerfile: warp/Dockerfile}

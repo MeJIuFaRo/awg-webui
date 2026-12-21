@@ -143,6 +143,10 @@ async function api(path,method='GET',body,scope){
   }
   const signal = scope ? AbortSignal.any([requests.signal,scope]) : requests.signal;
   const options={method,signal,credentials:'same-origin',headers:{Accept:'application/json'}};
+  if(path==='/settings/certificate'){
+    // A redirect must never forward an uploaded private key.
+    Object.assign(options,{mode:'same-origin',redirect:'error',cache:'no-store'});
+  }
   if(method!=='GET'){options.headers['X-AWG']='1';options.headers['Content-Type']='application/json';options.body=JSON.stringify(body??{});}
   if(path==='/language')options.headers['X-AWG-Account']=state.account.id;
   let response;
@@ -155,6 +159,9 @@ async function api(path,method='GET',body,scope){
     signal.throwIfAborted();
   }
   if(!response.ok){
+    if(path==='/settings/certificate'){
+      throw localizedError(()=>AWGCertificate.error(data?.error));
+    }
     if(path.startsWith('/updates')){
       throw Object.assign(localizedError(()=>AWGUpdates.error(data.error)),{code:data.error});
     }
@@ -1420,6 +1427,7 @@ function renderSettings({localize=false}={}){
       <section class="card panel settings-card">
         <div class="panel-head"><div><h2>${tr('Безопасность панели','Panel security')}</h2><p>${tr('TLS и доступ к управлению','TLS and management access')}</p></div>${icon('lock')}</div>
         <div class="detail-list" id="tls-settings"></div>
+        ${isAdmin() && state.status.certificateManagement !== false?'<div id="certificate-settings"></div>':''}
       </section>
       ${isAdmin()?management:`<section class="card panel settings-card">
         <div class="panel-head"><div><h2>${tr('Личные настройки','Personal settings')}</h2><p>${tr('Время в интерфейсе','Time display')}</p></div>${icon('clock')}</div>
@@ -1449,6 +1457,7 @@ function renderSettings({localize=false}={}){
   updates.settings();
   if(isAdmin()){
     $('[data-action="create-account"]').addEventListener('click',createAccount);
+    AWGCertificate.mount({...eventContext(),refreshStatus:poll});
     loadAccounts();
   }
   mountWarp();

@@ -24,11 +24,7 @@ COPY app/paneladdr/*.go ./paneladdr/
 COPY app/edge/*.go ./edge/
 RUN --network=none --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /awg-edge ./edge
 
-FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 AS edge
-COPY LICENSE docs/THIRD_PARTY_NOTICES.md /usr/share/doc/awg-webui/
-COPY licenses/go.txt licenses/caddy.txt /usr/share/doc/awg-webui/licenses/
-COPY --from=edge-build /awg-edge /usr/local/bin/awg-edge
-ENTRYPOINT ["/usr/local/bin/awg-edge"]
+FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 AS caddy-bin
 
 FROM compiler AS udp-build
 # Keep the same AmneziaWG version as the agent base and the release source bundle.
@@ -58,6 +54,9 @@ COPY --from=app-build /app /app
 ENTRYPOINT ["/app","agent"]
 
 FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS web
+COPY --from=caddy-bin /usr/bin/caddy /usr/bin/caddy
+COPY --from=edge-build /awg-edge /usr/local/bin/awg-edge
+RUN mkdir -p /data /config /run/awg-tls
 RUN mkdir -p /run/awg-logging && chown 10001:10001 /run/awg-logging && chmod 0755 /run/awg-logging
 RUN for dir in /auth /auth-key /restore /traffic /events /run/events /run/awg-port /panel; do \
       mkdir -p "$dir" && chown 10001:10001 "$dir" && chmod 0700 "$dir" || exit 1; \
