@@ -38,23 +38,24 @@ func (l *lanSite) certificate(now time.Time) error {
 	return nil
 }
 
-// The Caddyfile adapter handles the original issuer, email, certificate tags
-// and HTTP routes. Only native TLS policies can match a no-SNI connection
-// by its direct peer. Do not rely on X-Forwarded-For for this decision.
+// The Caddyfile's auto_https option is global. Apply per-listener settings
+// after Caddy has generated the HTTP routes and ACME issuer configuration.
 func (l lanSite) adapt(config string, internal []string) (string, error) {
-	config += fmt.Sprintf("\nhttps://%s {\n%s tls %s %s\n encode zstd gzip\n reverse_proxy web:8080\n}\n", strings.Join(l.ips, ", https://"), accessLog, l.pem, l.pem)
+	if len(l.ips) > 0 {
+		config += fmt.Sprintf("\nhttps://%s {\n%s tls %s %s\n encode zstd gzip\n reverse_proxy web:8080\n}\n", strings.Join(l.ips, ", https://"), accessLog, l.pem, l.pem)
+	}
 	cmd := exec.Command("caddy", "adapt", "--adapter", "caddyfile", "--config", "-")
 	cmd.Stdin = strings.NewReader(config)
 	raw, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("adapt Caddy LAN config: %w", err)
+		return "", fmt.Errorf("adapt Caddy config: %w", err)
 	}
-	return lanPolicy(raw, l.ips, internal)
+	return serverPolicies(raw, l.ips, internal)
 }
 
 type object = map[string]any
 
-func lanPolicy(raw []byte, ips, internal []string) (string, error) {
+func serverPolicies(raw []byte, ips, internal []string) (string, error) {
 	var config object
 	if err := json.Unmarshal(raw, &config); err != nil {
 		return "", err
@@ -62,16 +63,37 @@ func lanPolicy(raw []byte, ips, internal []string) (string, error) {
 	apps, _ := config["apps"].(object)
 	httpApp, _ := apps["http"].(object)
 	servers, _ := httpApp["servers"].(object)
+	var plain, secure object
 	for _, item := range servers {
 		server, _ := item.(object)
 		listen, _ := server["listen"].([]any)
-		if len(listen) != 1 || listen[0] != ":443" {
+		if len(listen) != 1 {
 			continue
 		}
-		auto, _ := server["automatic_https"].(object)
-		policies, _ := server["tls_connection_policies"].([]any)
-		if auto == nil || len(policies) == 0 || len(ips) == 0 {
-			break
+		switch listen[0] {
+		case ":80":
+			plain = server
+		case ":443":
+			secure = server
+		}
+	}
+	if plain == nil || secure == nil {
+		return "", errors.New("expected separate Caddy listeners on :80 and :443")
+	}
+	// Caddy still answers HTTP-01 challenges before the catch-all 404.
+	// Certificate management belongs to the HTTPS listener alone.
+	httpAuto, _ := plain["automatic_https"].(object)
+	if httpAuto == nil {
+		httpAuto = object{}
+		plain["automatic_https"] = httpAuto
+	}
+	httpAuto["disable"] = true
+
+	if len(ips) > 0 {
+		auto, _ := secure["automatic_https"].(object)
+		policies, _ := secure["tls_connection_policies"].([]any)
+		if auto == nil || len(policies) == 0 {
+			return "", errors.New("missing Caddy LAN TLS policy")
 		}
 		auto["skip_certificates"] = ips
 		// IP literals normally have no SNI. Preserve the public default for
@@ -83,31 +105,30 @@ func lanPolicy(raw []byte, ips, internal []string) (string, error) {
 			}},
 			"default_sni": ips[0],
 		}
-		server["tls_connection_policies"] = append([]any{lan}, policies...)
-		data, err := json.Marshal(config)
-		return string(data), err
+		secure["tls_connection_policies"] = append([]any{lan}, policies...)
 	}
-	return "", errors.New("missing Caddy HTTPS server or LAN TLS policy")
+	data, err := json.Marshal(config)
+	return string(data), err
 }
 
-func (s *site) configureLAN(ips []string, now time.Time) error {
-	if len(ips) == 0 {
-		return nil
-	}
-	s.lan = lanSite{ips: ips, pem: filepath.Join(filepath.Dir(s.pem), "lan.pem")}
-	if err := s.lan.certificate(now); err != nil {
-		return err
-	}
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return err
-	}
+func (s *site) prepareConfigs(ips []string, now time.Time) error {
 	var internal []string
-	for _, addr := range addrs {
-		if subnet, ok := addr.(*net.IPNet); ok && subnet.IP.To4() != nil && subnet.IP.IsPrivate() {
-			internal = append(internal, subnet.String())
+	if len(ips) > 0 {
+		s.lan = lanSite{ips: ips, pem: filepath.Join(filepath.Dir(s.pem), "lan.pem")}
+		if err := s.lan.certificate(now); err != nil {
+			return err
+		}
+		addrs, err := net.InterfaceAddrs()
+		if err != nil {
+			return err
+		}
+		for _, addr := range addrs {
+			if subnet, ok := addr.(*net.IPNet); ok && subnet.IP.To4() != nil && subnet.IP.IsPrivate() {
+				internal = append(internal, subnet.String())
+			}
 		}
 	}
+	var err error
 	if s.normal, err = s.lan.adapt(s.normal, internal); err != nil {
 		return err
 	}

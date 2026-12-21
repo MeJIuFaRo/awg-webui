@@ -1,9 +1,9 @@
 {
-  "version": "v0.7.2",
+  "version": "v0.7.3",
   "images": {
-    "web": "sha256:f87cb590061d190773b6eae4c28db945c22093b59fce20dccd50f2c91dd2dfb1",
+    "web": "sha256:73c583a916a95c619c2c3604ae99d1ef2e04d188e93ac780be544e8cbdd84201",
     "awg": "sha256:1194e0ea71fdcb3ef6f44bdcdd8945607eb17cade8c53802284fb1afd5916a00",
     "warp": "sha256:8ca9f286c6c7d7596e9ecb01e8be1d67f3b5024705c6883537a72261ad304b28",
-    "edge": "sha256:90b0bfc4ced0a51fb2b747f2d1a325616d4210644208aa6fddeda2ca2a978462"
+    "edge": "sha256:e6d7940ea0fb52dbb947c14274ffbc5846d53208271d467587d54b8f11d983a7"
   }
 }
