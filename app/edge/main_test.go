@@ -16,7 +16,26 @@ import (
 
 func testSite(t *testing.T, host, ca string) site {
 	t.Helper()
-	cfg := "{\n admin off\n auto_https disable_redirects\n}\nhttps://" + host + " {\n tls {\n  issuer acme {\n   dir https://" + ca + "/directory\n  }\n }\n}\n"
+	cfg := `{
+ admin off
+ auto_https disable_redirects
+ servers {
+  protocols h1 h2
+ }
+}
+:80 {
+ respond 404
+}
+https://` + host + ` {
+ tls {
+  issuer acme {
+   dir https://` + ca + `/directory
+   disable_tlsalpn_challenge
+  }
+ }
+ reverse_proxy web:8080
+}
+`
 	s, err := newSite(t.TempDir(), host, cfg)
 	if err != nil {
 		t.Fatal(err)

@@ -213,11 +213,7 @@ func supervise(s site) error {
 	})
 	config := s.normal
 	for {
-		args := []string{"run", "--config", "-"}
-		if len(s.lan.ips) == 0 {
-			args = append(args, "--adapter", "caddyfile")
-		}
-		cmd := exec.Command("caddy", args...)
+		cmd := exec.Command("caddy", "run", "--config", "-")
 		active := config
 		cmd.Stdin = strings.NewReader(config)
 		done, err := logs.start(cmd)
@@ -303,8 +299,8 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if err := s.configureLAN(ips, time.Now()); err != nil {
-		return fmt.Errorf("LAN configuration: %w", err)
+	if err := s.prepareConfigs(ips, time.Now()); err != nil {
+		return fmt.Errorf("Caddy configuration: %w", err)
 	}
 	return supervise(s)
 }

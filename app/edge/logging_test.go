@@ -127,7 +127,7 @@ func TestCaddyAdapterLoggingWithLAN(t *testing.T) {
 		t.Skip("Caddy is not available for adapter validation")
 	}
 	s := testSite(t, "vpn.example.org", primaryCA)
-	if err := s.configureLAN([]string{"10.0.0.8"}, time.Now()); err != nil {
+	if err := s.prepareConfigs([]string{"10.0.0.8"}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	for _, cfg := range []string{s.normal, s.backupConfig} {
