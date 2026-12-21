@@ -7,7 +7,7 @@ RUN set -eu; export DEBIAN_FRONTEND=noninteractive; \
       libdbus-1-3 libnss3-tools libcap2-bin libpcap0.8t64 libtss2-esys-3.0.2-0t64 libtss2-tctildr0t64; \
     rm -rf /var/lib/apt/lists/*; \
     install -d -m 0755 /run/cloudflare-warp /var/log/cloudflare-warp; \
-    install -d -m 0700 /var/lib/cloudflare-warp /var/lib/awg-warp /run/gateway
+    install -d -m 0700 /var/lib/cloudflare-warp /var/lib/awg-warp
 
 RUN set -eu; \
     curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
@@ -18,7 +18,7 @@ RUN set -eu; \
 COPY LICENSE docs/THIRD_PARTY_NOTICES.md /usr/share/doc/awg-webui/
 COPY licenses/wgcf.txt /usr/share/doc/awg-webui/licenses/
 # Keep the paths used by wgcf and the Cloudflare daemon, including its registration.
-RUN install -d -m 0700 /vol/warp_data/wgcf-state /vol/warp_data/masque-account /vol/warp_data/masque-cache \
+RUN install -d -m 0700 /vol/warp_data/wgcf-state /vol/warp_data/masque-account /vol/warp_data/masque-cache /vol/warp_data/warp-control \
     && rmdir /var/lib/awg-warp /var/lib/cloudflare-warp \
     && ln -s /vol/warp_data/wgcf-state /var/lib/awg-warp \
     && ln -s /vol/warp_data/masque-account /var/lib/cloudflare-warp \

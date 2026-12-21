@@ -11,7 +11,8 @@ import (
 
 var errRecoveryPending = errors.New("откат не завершён. Изменения заблокированы до перезапуска службы web и завершения отката")
 
-const restoreStateDir = "/restore"
+var restoreStateDir = controlDir("/restore", "/vol/web_data/restore")
+
 const restoreMarker = ".restore-in-progress"
 
 // Keep serving reads, but never let a later recovery silently discard writes

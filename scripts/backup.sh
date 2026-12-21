@@ -16,15 +16,25 @@ import tarfile
 
 DOCKER = ("docker", "--host", "unix:///var/run/docker.sock")
 COMPOSE = (*DOCKER, "compose", "-p", "awg-webui")
-# Keep the original archive roots. Only proxy is persistent in awg_control.
+# Archive logical sections, never entire grouped volumes or live sockets.
 GROUPS = {
-    "awg_data": ("identity", "state", "dnsdata"),
-    "web_data": ("auth", "auth-key", "certificates", "caddy_config"),
+    "awg_data": ("identity", "state", "dnsdata", "proxy"),
+    "web_data": ("auth", "auth-key", "certificates", "caddy_config", "restore"),
     "events_data": ("events", "traffic"),
     "warp_data": ("wgcf-state", "masque-account", "masque-cache"),
+}
+TWELVE = {
+    **GROUPS,
+    "awg_data": ("identity", "state", "dnsdata"),
+    "web_data": ("auth", "auth-key", "certificates", "caddy_config"),
     "awg_control": ("proxy",),
     "restore": ("restore",),
 }
+SHARED = {"logging", "metrics", "port-run", "warp-control", "update-run"}
+FIVE_VOLUMES = set(GROUPS) | {"updater_data"}
+TWELVE_VOLUMES = set(TWELVE) | SHARED | {"events_control"}
+SECTIONS = {name for names in GROUPS.values() for name in names}
+LEGACY_VOLUMES = SECTIONS | SHARED | {"agentrun", "dnsrun", "eventrun", "panel_addresses"}
 DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
@@ -44,11 +54,11 @@ def volume_path(volume, root):
 
 
 @contextmanager
-def update_lock(root_fd):
+def update_lock(root_fd, name):
     try:
-        volume = os.open("awg-webui_update-run", DIRECTORY, dir_fd=root_fd)
+        volume = os.open(f"awg-webui_{name}", DIRECTORY, dir_fd=root_fd)
     except FileNotFoundError:
-        yield  # Older deployments have no updater volume.
+        yield  # Different generations use different updater volumes.
         return
     try:
         lock = os.open("_data", DIRECTORY, dir_fd=volume)
@@ -80,17 +90,26 @@ def volume_layout():
         rows = docker_output("container", "inspect", "--format", "{{json .Mounts}}", *ids)
         mounted = {m["Name"] for row in rows.splitlines() for m in (json.loads(row) or [])
                    if m["Type"] == "volume"}
-        if mounted - {f"awg-webui_{key}" for key in declared}:
+        if mounted != {f"awg-webui_{key}" for key in declared}:
             raise ValueError("Container volumes differ from Compose. Use the installed layout for backup.")
-    sections = {name for names in GROUPS.values() for name in names}
-    if set(GROUPS) <= declared and not declared.intersection(sections - {"restore"}):
+    else:
+        # After 'compose down' the YAML alone cannot identify the current
+        # data if more than one layout has been retained for rollback.
+        existing = set(docker_output("volume", "ls", "--format", "{{.Name}}").splitlines())
+        known = LEGACY_VOLUMES | TWELVE_VOLUMES | FIVE_VOLUMES
+        if any(f"awg-webui_{key}" in existing for key in known - declared):
+            raise ValueError("Ambiguous volume layout without project containers. Check the installed Compose file.")
+    if declared == FIVE_VOLUMES:
         return GROUPS
-    if sections - {"caddy_config", "masque-cache"} <= declared and not declared.intersection(GROUPS.keys() - {"restore"}):
+    if declared == TWELVE_VOLUMES:
+        return TWELVE
+    if SECTIONS - {"caddy_config", "masque-cache"} <= declared <= LEGACY_VOLUMES:
+        sections = SECTIONS & declared
         existing = set(docker_output("volume", "ls", "--format", "{{.Name}}").splitlines())
         if "awg-webui_masque-cache" not in existing:
             sections.discard("masque-cache")
-        return {name: (name,) for name in sorted(sections & declared)}
-    raise ValueError("Expected the grouped or legacy AWG WebUI volume layout")
+        return {name: (name,) for name in sorted(sections)}
+    raise ValueError("Expected a 5-, 12- or 23-volume AWG WebUI volume layout")
 
 
 def backup(destination, root):
@@ -172,7 +191,7 @@ try:
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         # Keep the transaction lock through the restart in backup's finally block.
-        with update_lock(lock):
+        with update_lock(lock, "update-run"), update_lock(lock, "updater_data"):
             backup(Path(sys.argv[1]), volume_root)
     finally:
         os.close(lock)

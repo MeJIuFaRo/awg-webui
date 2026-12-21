@@ -240,6 +240,35 @@ def container_ids():
     return ids
 
 
+def verify_volumes(container, expected):
+    """Check each target against (Docker volume name, read-only flag, subpath)."""
+    # Inspect reports effective access in Mounts, but the selected directory only
+    # in HostConfig.Mounts. Compose can put whole-volume mounts in Binds instead.
+    host = container["HostConfig"]
+    actual = [m for m in container["Mounts"] if m["Type"] == "volume"]
+    specs = [m for m in host.get("Mounts") or [] if m["Type"] == "volume"]
+    by_target = {m["Target"]: m for m in specs}
+    if (len(actual) != len(expected) or {m["Destination"] for m in actual} != expected.keys()
+            or len(by_target) != len(specs) or not by_target.keys() <= expected.keys()):
+        raise ManualUpdate
+    for mount in actual:
+        target = mount["Destination"]
+        name, read_only, subpath = expected[target]
+        if mount.get("Name") != name or mount.get("RW") is not (not read_only):
+            raise ManualUpdate
+        spec = by_target.get(target)
+        if spec is None:
+            short = f"{name}:{target}:{'ro' if read_only else 'rw'}"
+            if subpath or short not in (host.get("Binds") or []):
+                raise ManualUpdate
+            continue
+        options = spec.get("VolumeOptions") or {}
+        if (spec.get("Source") != name or spec.get("ReadOnly", False) is not read_only
+                or options.get("Subpath", "") != subpath
+                or (subpath and options.get("NoCopy") is not True)):
+            raise ManualUpdate
+
+
 def verify_runtime():
     # Refuse to apply unapplied .env edits or an installation from another project.
     config = json.loads(compose("config", "--format", "json"))
@@ -264,16 +293,20 @@ def verify_runtime():
         if any(labels.get(k) != v for k, v in desired.get("labels", {}).items()):
             raise ManualUpdate
         mounts = {m["Destination"]: m for m in container["Mounts"]}
+        volumes = {}
         for mount in desired.get("volumes", []):
             target = mount["target"]
-            actual = mounts.get(target, {})
+            read_only = mount.get("read_only", False)
             if mount["type"] == "volume":
-                if actual.get("Name") != config["volumes"][mount["source"]]["name"]:
-                    raise ManualUpdate
+                volumes[target] = (config["volumes"][mount["source"]]["name"], read_only,
+                                   (mount.get("volume") or {}).get("subpath", ""))
             elif mount["type"] == "bind":
+                actual = mounts.get(target, {})
                 expected = installation_file() if target == str(COMPOSE) else mount["source"]
-                if actual.get("Source") != expected:
+                if (actual.get("Type") != "bind" or actual.get("Source") != expected
+                        or actual.get("RW") is not (not read_only)):
                     raise ManualUpdate
+        verify_volumes(container, volumes)
     if seen != set(SERVICES):
         raise ManualUpdate
     return config["services"]["unbound"]["image"]
@@ -311,6 +344,11 @@ def start(images):
 def verify(expected, tag):
     if active() != expected or installed() != tag:
         raise ValueError
+    try:
+        verify_runtime()
+    except ManualUpdate as error:
+        # Once containers were replaced, a mismatch means apply/rollback failed.
+        raise ValueError from error
 
 
 def tag_id(target):
@@ -366,7 +404,7 @@ def update(job):
         ids[role] = docker("image", "inspect", "--format", "{{.Id}}", ref)
         if not re.fullmatch(DIGEST, ids[role]):
             raise ValueError
-    if active() != old or any(tag_id(target) != prior for target, prior in before.items()):
+    if active() != old or verify_runtime() != pinned_dns or any(tag_id(target) != prior for target, prior in before.items()):
         raise ManualUpdate
 
     # A local preview may use different web and events builds. Pin both

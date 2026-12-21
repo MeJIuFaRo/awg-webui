@@ -15,20 +15,26 @@ if sys.platform == "linux":
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
-UPDATE_VOLUME = "awg-webui_update-run"
 VOLUME_FILES = {
     "identity": "defaults.json", "state": "peers.db", "auth": "admin.json", "dnsdata": "config.json",
     "auth-key": "key", "certificates": "caddy/cert.pem", "proxy": "host", "traffic": "traffic.db",
-    "wgcf-state": "account", "masque-account": "registration.json", "events": "events.db", "restore": None,
+    "wgcf-state": "account", "masque-account": "registration.json", "events": "events.db", "restore": "saved",
 }
 EXTRA_FILES = {"caddy_config": "caddy/autosave.json", "masque-cache": "package.deb"}
-GROUPS = {
+TWELVE = {
     "awg_data": ("identity", "state", "dnsdata"),
     "web_data": ("auth", "auth-key", "certificates", "caddy_config"),
     "events_data": ("events", "traffic"),
     "warp_data": ("wgcf-state", "masque-account", "masque-cache"),
     "awg_control": ("proxy",),
     "restore": ("restore",),
+}
+FIVE = {
+    "awg_data": ("identity", "state", "dnsdata", "proxy"),
+    "web_data": ("auth", "auth-key", "certificates", "caddy_config", "restore"),
+    "events_data": ("events", "traffic"),
+    "warp_data": ("wgcf-state", "masque-account", "masque-cache"),
+    "updater_data": (),
 }
 SHARED_RUNTIME = {"logging", "metrics", "port-run", "warp-control", "update-run"}
 LEGACY_RUNTIME = {"agentrun", "dnsrun", "eventrun", "panel_addresses"}
@@ -42,7 +48,7 @@ class ColdBackupTest(unittest.TestCase):
         self.directory = Path(temporary.name)
         self.root = self.directory / "docker" / "volumes"
         self.root.mkdir(parents=True)
-        self.update = self.root / UPDATE_VOLUME / "_data"
+        self.update = self.volume("update-run")
         self.project = self.directory / "project"
         self.project.mkdir()
         (self.project / "docker-compose.yaml").touch()
@@ -93,24 +99,33 @@ class ColdBackupTest(unittest.TestCase):
         finally:
             os.chdir(cwd)
 
-    def populate(self, grouped=False, extras=False):
+    def populate(self, layout=None, extras=False):
         (self.project / ".env").write_text("TEST=example\n")
         files = {**VOLUME_FILES, **(EXTRA_FILES if extras else {})}
-        self.declared = set(GROUPS if grouped else files)
+        self.declared = set(layout or files)
+        if layout is FIVE:
+            self.update = self.volume("updater_data")
+            self.update.mkdir(parents=True)
+            (self.update / "status.json").write_text("runtime")
+        elif layout is TWELVE:
+            self.declared.update(SHARED_RUNTIME, {"events_control"})
+        else:
+            self.declared.update(SHARED_RUNTIME, LEGACY_RUNTIME)
         for section, name in files.items():
-            volume = next(group for group, sections in GROUPS.items() if section in sections) if grouped else section
+            volume = next(group for group, sections in layout.items() if section in sections) if layout else section
             path = self.volume(volume)
             if volume != section:
                 path /= section
             path.mkdir(parents=True)
             path.chmod(0o750)
-            if name is not None:
-                (path / name).parent.mkdir(parents=True, exist_ok=True)
-                (path / name).write_bytes(section.encode() + b"\x00fixture")
-                (path / name).chmod(0o600)
+            (path / name).parent.mkdir(parents=True, exist_ok=True)
+            (path / name).write_bytes(section.encode() + b"\x00fixture")
+            (path / name).chmod(0o600)
+            if section == "state":
+                (path / "peers.db-wal").write_bytes(b"pending transactions")
 
-    def test_backup_keeps_transaction_guard_through_restart(self):
-        self.populate()
+    def assert_transaction_guard(self, layout):
+        self.populate(layout, extras=bool(layout))
         lifecycle = []
 
         def run(command, **_):
@@ -124,9 +139,9 @@ class ColdBackupTest(unittest.TestCase):
                 finally:
                     os.close(fd)
 
-        for updater in (False, True):
+        for updater in ((True,) if layout else (False, True)):
             with self.subTest(updater=updater):
-                if updater:
+                if updater and not self.update.exists():
                     self.update.mkdir(parents=True)
                     (self.update / "status.json").write_text('{"phase":"done"}')
                 self.run_script("backup", self.docker, run)
@@ -135,11 +150,17 @@ class ColdBackupTest(unittest.TestCase):
                 lifecycle.clear()
                 with tarfile.open(self.archive) as archive:
                     roots = {name.split("/", 1)[0] for name in archive.getnames()}
-                    self.assertEqual(roots, {".env", *VOLUME_FILES})
+                    self.assertEqual(roots, {".env", *VOLUME_FILES} | (set(EXTRA_FILES) if layout else set()))
                 self.archive.unlink()
 
+    def test_legacy_backup_keeps_transaction_guard_through_restart(self):
+        self.assert_transaction_guard(None)
+
+    def test_five_volume_backup_keeps_transaction_guard_through_restart(self):
+        self.assert_transaction_guard(FIVE)
+
     def test_backup_of_stopped_project_does_not_start_empty_service(self):
-        self.populate(grouped=True, extras=True)
+        self.populate(FIVE, extras=True)
 
         def stopped(command, **kwargs):
             if command[-4:] == ("ps", "--status", "running", "--services"):
@@ -149,29 +170,40 @@ class ColdBackupTest(unittest.TestCase):
         self.run_script("backup", stopped, self.fail)
         self.assertTrue(self.archive.is_file())
 
-    def round_trip(self, grouped, extras):
-        self.populate(grouped, extras)
-        expected = {f"volume=awg-webui_{volume}" for volume in self.declared}
-        self.declared.update(SHARED_RUNTIME, {"events_control"} if grouped else LEGACY_RUNTIME)
-        if grouped:
+    def round_trip(self, layout, extras, omit=()):
+        self.populate(layout, extras)
+        files = {**VOLUME_FILES, **(EXTRA_FILES if extras else {})}
+        expected = {f"volume=awg-webui_{volume}" for volume in (layout or files) if volume != "updater_data"}
+        if layout:
             # Old volumes retained for rollback must not shadow the active layout.
             self.volume("state").mkdir(parents=True)
             (self.volume("state") / "peers.db").write_text("stale")
-            agent = self.volume("awg_control") / "agentrun"
+            agent = self.volume("awg_data" if layout is FIVE else "awg_control") / "agentrun"
             agent.mkdir()
             (agent / "transient").touch()
             with socket.socket(socket.AF_UNIX) as sock:
                 sock.bind(str(agent / "agent.sock"))
+        if layout is FIVE:
+            self.volume("awg_control").mkdir(parents=True)
+            self.volume("restore").mkdir(parents=True)
+            (self.volume("restore") / ".restore-in-progress").touch()
         self.run_script("backup", self.docker, lambda *args, **kwargs: None)
         self.assertEqual(self.checked, expected)
-        files = {**VOLUME_FILES, **(EXTRA_FILES if extras else {})}
         with tarfile.open(self.archive) as archive:
             self.assertEqual({name.split("/")[0] for name in archive.getnames()}, {".env", *files})
             self.assertTrue(all(entry.isfile() or entry.isdir() for entry in archive))
 
+        if omit:
+            previous = self.archive.rename(self.directory / "original.tar.gz")
+            with tarfile.open(previous) as src, tarfile.open(self.archive, "w:gz") as dest:
+                for entry in src:
+                    if entry.name.split("/")[0] not in omit:
+                        dest.addfile(entry, src.extractfile(entry) if entry.isfile() else None)
+            for name in omit:
+                del files[name]
         self.root = self.directory / "clean" / "volumes"
         self.root.mkdir(parents=True)
-        self.declared = {*GROUPS, *SHARED_RUNTIME, "events_control"}
+        self.declared = set(FIVE)
         (self.project / ".env").unlink()
         owners = {}
 
@@ -181,43 +213,60 @@ class ColdBackupTest(unittest.TestCase):
         with patch("os.fchown", side_effect=remember_owner):
             self.run_script("restore", self.docker, self.fail)
         self.assertEqual((self.project / ".env").read_text(), "TEST=example\n")
-        self.assertEqual(set(self.labels), {f"awg-webui_{volume}" for volume in GROUPS})
-        for volume, sections in GROUPS.items():
+        self.assertEqual(set(self.labels), {f"awg-webui_{volume}" for volume in FIVE})
+        self.assertFalse(os.listdir(self.volume("updater_data")))
+        for volume, sections in FIVE.items():
             root = self.volume(volume)
-            if volume != "restore":
-                self.assertEqual((owners[root], root.stat().st_mode & 0o777), ((0, 0), 0o755))
+            self.assertEqual((owners[root], root.stat().st_mode & 0o777), ((0, 0), 0o755))
             for section in sections:
                 if section not in files:
                     continue
-                path = root if volume == section else root / section
+                path = root / section
                 self.assertEqual(path.stat().st_mode & 0o777, 0o750)
-                if files[section]:
-                    file = path / files[section]
-                    self.assertEqual(file.read_bytes(), section.encode() + b"\x00fixture")
-                    self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+                file = path / files[section]
+                self.assertEqual(file.read_bytes(), section.encode() + b"\x00fixture")
+                self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+        self.assertEqual((self.volume("awg_data") / "state/peers.db-wal").read_bytes(), b"pending transactions")
         empty = {
-            self.volume("awg_control") / "agentrun": ((0, 10001), 0o750),
-            self.volume("awg_control") / "dnsrun": ((10002, 10002), 0o750),
+            self.volume("awg_data") / "agentrun": ((0, 10001), 0o750),
+            self.volume("awg_data") / "metrics": ((0, 10001), 0o750),
+            self.volume("awg_data") / "dnsrun": ((10002, 10002), 0o750),
+            self.volume("events_data") / "eventrun": ((10001, 10001), 0o700),
+            self.volume("events_data") / "panel_addresses": ((10001, 10001), 0o700),
+            self.volume("events_data") / "port-run": ((10001, 10001), 0o700),
+            self.volume("events_data") / "logging": ((10001, 10001), 0o755),
+            self.volume("warp_data") / "warp-control": ((0, 0), 0o700),
         }
         if not extras:
             empty[self.volume("web_data") / "caddy_config"] = ((0, 0), 0o755)
             empty[self.volume("warp_data") / "masque-cache"] = ((0, 0), 0o700)
+        if "proxy" in omit:
+            empty[self.volume("awg_data") / "proxy"] = ((0, 0), 0o755)
+        if "restore" in omit:
+            empty[self.volume("web_data") / "restore"] = ((10001, 10001), 0o700)
         for path, permissions in empty.items():
             self.assertEqual((owners[path], path.stat().st_mode & 0o777), permissions)
             self.assertEqual(os.listdir(path), [])
 
-    def test_grouped_backup_round_trip(self):
-        self.round_trip(grouped=True, extras=True)
+    def test_five_volume_backup_round_trip(self):
+        self.round_trip(FIVE, extras=True)
+
+    def test_twelve_volume_backup_restores_into_five(self):
+        self.round_trip(TWELVE, extras=True)
 
     def test_backup_of_legacy_volumes_restores_into_groups(self):
-        self.round_trip(grouped=False, extras=True)
+        self.round_trip(None, extras=True)
 
     def test_legacy_archive_without_caddy_config_or_cache(self):
-        self.round_trip(grouped=False, extras=False)
+        self.round_trip(None, extras=False)
+
+    def test_restore_seeds_missing_proxy_and_restore_directories(self):
+        self.round_trip(None, extras=False, omit=("proxy", "restore"))
 
     def test_restore_refuses_existing_legacy_or_grouped_volumes(self):
-        self.declared = {*GROUPS, *SHARED_RUNTIME, "events_control"}
-        for volume in ("state", "web_data", "caddy_config", "awg_control", "events_control"):
+        self.declared = set(FIVE)
+        for volume in ("state", "web_data", "caddy_config", "awg_control", "events_control",
+                       "port-run", "update-run", "dnsrun", "updater_data"):
             with self.subTest(volume=volume):
                 path = self.volume(volume)
                 path.mkdir(parents=True)
@@ -228,26 +277,49 @@ class ColdBackupTest(unittest.TestCase):
                 self.assertFalse(self.labels)
 
     def test_backup_rejects_mixed_layout_before_stopping_services(self):
-        self.populate(grouped=True, extras=True)
+        self.populate(FIVE, extras=True)
         self.declared.add("identity")
         with self.assertRaisesRegex(SystemExit, "volume layout"):
             self.run_script("backup", self.docker, self.fail)
         self.assertFalse(self.archive.exists())
 
     def test_backup_rejects_stale_compose_before_stopping_services(self):
-        self.populate(grouped=True, extras=True)
+        self.populate(TWELVE, extras=True)
+        # A partial stack can contain only names common to both layouts.
+        for actual in ({"state"}, set(FIVE), set(FIVE) & self.declared):
+            with self.subTest(mounted=actual):
+                def stale(command, **kwargs):
+                    if command[3:5] == ("container", "inspect"):
+                        return json.dumps([{"Type": "volume", "Name": f"awg-webui_{key}"} for key in actual])
+                    return self.docker(command, **kwargs)
 
-        def stale(command, **kwargs):
-            if command[3:5] == ("container", "inspect"):
-                return json.dumps([{"Type": "volume", "Name": "awg-webui_state"}])
-            return self.docker(command, **kwargs)
-
-        with self.assertRaisesRegex(SystemExit, "Container volumes differ"):
-            self.run_script("backup", stale, self.fail)
+                with self.assertRaisesRegex(SystemExit, "Container volumes differ"):
+                    self.run_script("backup", stale, self.fail)
         self.assertFalse(self.archive.exists())
 
+    def test_backup_after_compose_down_needs_unambiguous_volumes(self):
+        self.populate(FIVE, extras=True)
+
+        def removed(command, **kwargs):
+            if command[3:5] == ("ps", "-aq") or command[-4:] == ("ps", "--status", "running", "--services"):
+                return ""
+            return self.docker(command, **kwargs)
+
+        self.run_script("backup", removed, self.fail)
+        self.archive.unlink()
+        self.volume("awg_control").mkdir(parents=True)
+        with self.assertRaisesRegex(SystemExit, "Ambiguous volume layout"):
+            self.run_script("backup", removed, self.fail)
+        self.assertFalse(self.archive.exists())
+
+    def test_restore_refuses_twelve_volume_compose_before_creating_volumes(self):
+        self.declared = {*TWELVE, *SHARED_RUNTIME, "events_control"}
+        with self.assertRaisesRegex(SystemExit, "five-volume"):
+            self.run_script("restore", self.docker, self.fail)
+        self.assertFalse(self.labels)
+
     def test_backup_refuses_symlinked_group_directory_before_stopping_services(self):
-        self.populate(grouped=True, extras=True)
+        self.populate(FIVE, extras=True)
         path = self.volume("events_data") / "traffic"
         path.rename(self.directory / "outside")
         path.symlink_to(self.directory / "outside")
@@ -256,17 +328,17 @@ class ColdBackupTest(unittest.TestCase):
         self.assertFalse(self.archive.exists())
 
     def test_backup_restarts_services_after_detecting_restore_marker(self):
-        self.populate(grouped=True, extras=True)
-        (self.volume("restore") / ".restore-in-progress").touch()
+        self.populate(FIVE, extras=True)
+        (self.volume("web_data") / "restore" / ".restore-in-progress").touch()
         lifecycle = []
         with self.assertRaisesRegex(SystemExit, "Configuration restore is pending"):
             self.run_script("backup", self.docker, lambda cmd, **_: lifecycle.append(cmd[6:]))
-        self.assertEqual(lifecycle, [("stop",), ("start", "events", "web")])
+        self.assertEqual(lifecycle, [("stop",), ("start", "events", "updater", "web")])
         self.assertFalse(self.archive.exists())
 
     def test_restore_rejects_runtime_or_physical_volume_paths(self):
-        self.declared = set(GROUPS)
-        for path in ("awg_data", "agentrun", "dnsrun", "events_control"):
+        self.declared = set(FIVE)
+        for path in ("awg_data", "agentrun", "dnsrun", "events_control", "updater_data", "logging", "metrics"):
             with self.subTest(path=path):
                 with tarfile.open(self.archive, "w:gz") as archive:
                     member = tarfile.TarInfo(path)
@@ -278,13 +350,18 @@ class ColdBackupTest(unittest.TestCase):
                 self.assertFalse((self.project / ".env").exists())
 
     def test_backup_and_restore_refuse_active_update_before_changing_docker_state(self):
-        self.update.mkdir(parents=True)
+        for name in ("update-run", "updater_data"):
+            with self.subTest(volume=name):
+                self.assert_update_blocks_scripts(self.volume(name))
+
+    def assert_update_blocks_scripts(self, path):
+        path.mkdir(parents=True)
 
         def output(command, **_):
             self.assertEqual(command[3], "info")
             return str(self.root.parent)
 
-        fd = os.open(self.update, os.O_RDONLY | os.O_DIRECTORY)
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             (self.project / ".env").touch()

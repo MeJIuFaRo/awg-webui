@@ -42,17 +42,16 @@ RUN --network=none --mount=type=cache,target=/root/.cache/go-build \
     sed -i '/^again:$/a\    listenNet := hostListeners(uport)' conn/bind_std.go && \
     CGO_ENABLED=0 go build -mod=readonly -trimpath -ldflags="-s -w" -o /amneziawg-go .
 
-# Either side may be the first to mount the empty control volume.
-FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS control-layout
-WORKDIR /vol/awg_control
-RUN mkdir agentrun dnsrun proxy && chown 0:10001 agentrun && chown 10002:10002 dnsrun \
-    && chmod 0750 agentrun dnsrun
-
 FROM amneziavpn/amneziawg-go:3.1.20261116@sha256:e6ac67745f024e3e41a4897b8e72f090cd15c375e42c7e3e6f9c981e057edafd AS agent
-COPY --from=control-layout /vol/awg_control /vol/awg_control
-RUN mkdir -p /vol/awg_data/identity /vol/awg_data/state /vol/awg_data/dnsdata /run/metrics \
-    && chown 10002:10002 /vol/awg_data/dnsdata && chmod 0700 /vol/awg_data/* \
-    && chown 0:10001 /run/metrics && chmod 0750 /run/metrics \
+# Populate the writer's volume at create time. Readers use nocopy subpaths.
+# The control aliases also let an existing 12-volume installation use its old mounts.
+RUN set -eu; \
+    mkdir -p /vol/awg_data /vol/awg_control; \
+    cd /vol/awg_data; \
+    mkdir identity state dnsdata agentrun dnsrun proxy metrics; \
+    chown 10002:10002 dnsdata dnsrun; chmod 0700 identity state dnsdata; \
+    chown 0:10001 agentrun metrics; chmod 0750 agentrun dnsrun metrics; \
+    for sub in agentrun dnsrun proxy; do ln -s "/vol/awg_data/$sub" "/vol/awg_control/$sub"; done \
     && ln -s /vol/awg_data/identity /secret && ln -s /vol/awg_data/state /state \
     && ln -s /vol/awg_data/dnsdata /dnsdata && ln -s /vol/awg_control/proxy /proxy
 COPY --from=udp-build /amneziawg-go /usr/bin/amneziawg-go
@@ -61,21 +60,27 @@ COPY licenses/ /usr/share/doc/awg-webui/licenses/
 COPY LICENSE docs/THIRD_PARTY_NOTICES.md /usr/share/doc/awg-webui/
 COPY --from=app-build /app /app
 # /run is tmpfs. Set up aliases after mounting it and keep legacy socket mounts intact.
-ENTRYPOINT ["/bin/sh", "-ec", "test -d /run/agent || ln -s /vol/awg_control/agentrun /run/agent; test -d /run/dns || ln -s /vol/awg_control/dnsrun /run/dns; exec /app agent"]
+ENTRYPOINT ["/bin/sh", "-ec", "test -d /run/agent || ln -s /vol/awg_control/agentrun /run/agent; test -d /run/dns || ln -s /vol/awg_control/dnsrun /run/dns; test -d /run/metrics || ln -s /vol/awg_data/metrics /run/metrics; exec /app agent"]
 
 FROM alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2 AS web
 COPY --from=caddy-bin /usr/bin/caddy /usr/bin/caddy
 COPY --from=edge-build /awg-edge /usr/local/bin/awg-edge
-COPY --from=control-layout /vol/awg_control /vol/awg_control
 RUN mkdir -p /vol/web_data/certificates /vol/web_data/caddy_config /run/awg-tls \
+    && mkdir -p /vol/awg_control/agentrun /vol/awg_control/dnsrun /vol/awg_control/proxy \
     && ln -s /vol/web_data/certificates /data && ln -s /vol/web_data/caddy_config /config \
     && ln -s /vol/awg_control/proxy /proxy && ln -s /vol/awg_control/agentrun /run/agent \
     && ln -s /vol/awg_control/dnsrun /run/dns
-RUN mkdir -p /run/awg-logging && chown 10001:10001 /run/awg-logging && chmod 0755 /run/awg-logging
-RUN for dir in /vol/web_data/auth /vol/web_data/auth-key /restore /run/awg-port \
-        /vol/events_data/traffic /vol/events_data/events /vol/events_control/eventrun /vol/events_control/panel_addresses; do \
+# This image serves both web and events. Leave legacy mount points absent:
+# mounting over symlinks can hide them underneath a later parent mount.
+RUN mkdir -p /vol/events_data/logging /vol/events_control \
+    && chown 10001:10001 /vol/events_data/logging && chmod 0755 /vol/events_data/logging
+RUN for dir in /vol/web_data/auth /vol/web_data/auth-key /vol/web_data/restore \
+        /vol/events_data/traffic /vol/events_data/events /vol/events_data/eventrun \
+        /vol/events_data/panel_addresses /vol/events_data/port-run; do \
       mkdir -p "$dir" && chown 10001:10001 "$dir" && chmod 0700 "$dir" || exit 1; \
     done \
+    && ln -s /vol/events_data/eventrun /vol/events_control/eventrun \
+    && ln -s /vol/events_data/panel_addresses /vol/events_control/panel_addresses \
     && ln -s /vol/web_data/auth /auth && ln -s /vol/web_data/auth-key /auth-key \
     && ln -s /vol/events_data/traffic /traffic && ln -s /vol/events_data/events /events \
     && ln -s /vol/events_control/eventrun /run/events && ln -s /vol/events_control/panel_addresses /panel

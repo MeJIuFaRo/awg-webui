@@ -12,8 +12,6 @@ import (
 	"time"
 )
 
-const Path = "/run/awg-port/bind.sock"
-
 func request(path, op string, port int) (int, []*os.File, error) {
 	c, err := net.DialTimeout("unixpacket", path, 3*time.Second)
 	if err != nil {

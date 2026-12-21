@@ -22,6 +22,7 @@ HANDOFF = engine.RUN / "worker.sock"
 DOCKER = "/var/run/docker.sock"
 LOGGER = "/run/awg-logging"
 BUSY = b'{"accepted":false,"error":"busy"}'
+MANUAL = b'{"accepted":false,"error":"manual"}'
 INVALID = b'{"accepted":false,"error":"invalid"}'
 ACCEPTED = b'{"accepted":true}'
 
@@ -60,6 +61,10 @@ def worker_args(container):
     if source["Type"] != "bind" or source["RW"]:
         raise ValueError
     path = engine.installation_file(source["Source"])
+    run = engine.RUN.as_posix()
+    state = project + "_updater_data"
+    events = project + "_events_data"
+    engine.verify_volumes(container, {run: (state, False, ""), LOGGER: (events, True, "logging")})
     args = ["run", "--rm", "--detach", "--pull=never", "--name", project + "-updater-job",
             # A private 0600 .env may belong to the operator instead of root.
             # Both host files are read-only and the worker has no host directory mount.
@@ -68,12 +73,9 @@ def worker_args(container):
             "--env", "AWG_COMPOSE_PROJECT=" + project, "--env", "AWG_INSTALL_FILE=" + path,
             "--mount", f"type=bind,src={DOCKER},dst={DOCKER}",
             "--mount", f"type=bind,src={path},dst={engine.COMPOSE.as_posix()},readonly",
-            "--mount", f"type=bind,src={PurePosixPath(path).with_name('.env')},dst={engine.ENV.as_posix()},readonly"]
-    for dest, key, ro in [(engine.RUN.as_posix(), "update-run", ""), (LOGGER, "logging", ",readonly")]:
-        volume = mounts[dest]
-        if volume["Type"] != "volume" or volume["Name"] != project + "_" + key:
-            raise ValueError
-        args.extend(["--mount", f"type=volume,src={volume['Name']},dst={dest}{ro}"])
+            "--mount", f"type=bind,src={PurePosixPath(path).with_name('.env')},dst={engine.ENV.as_posix()},readonly",
+            "--mount", f"type=volume,src={state},dst={run},volume-nocopy",
+            "--mount", f"type=volume,src={events},dst={LOGGER},volume-subpath=logging,volume-nocopy,readonly"]
     address = container["HostConfig"]["LogConfig"]["Config"].get("syslog-address", "")
     if not re.fullmatch(r"udp://127\.0\.0\.1:[0-9]{1,5}", address):
         raise ValueError
@@ -110,7 +112,11 @@ def dispatch(conn):
                 with internal.makefile("rb") as stream:
                     response = stream.readline(100).strip()
                 engine.reply(conn, response if response in (ACCEPTED, BUSY, INVALID) else INVALID)
-    except (ValueError, OSError, KeyError, subprocess.SubprocessError, engine.ManualUpdate):
+    except engine.ManualUpdate:
+        # Retrying cannot fix an older Compose layout or mismatched mounts.
+        engine.event("manual")
+        engine.reply(conn, MANUAL)
+    except (ValueError, OSError, KeyError, subprocess.SubprocessError):
         engine.event("rejected")
         engine.reply(conn, BUSY)
 
