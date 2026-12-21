@@ -64,6 +64,8 @@ type webServer struct {
 	backupDir    string
 	restoreDir   string
 	eventsClient *http.Client
+	certClient   *http.Client
+	combinedTLS  bool
 	updates      *updateManager
 	sessions     map[string]webSession
 	rates        map[string]rate
@@ -82,8 +84,10 @@ const cookieName = "__Host-awg"
 func newWebServer(dir string) *webServer {
 	events := unixClient(eventSocket)
 	events.Timeout = 13 * time.Second
+	certClient := unixClient("/run/awg-tls/control.sock")
+	certClient.Timeout = 10 * time.Second
 	return &webServer{
-		authDir: dir, backupDir: dir, restoreDir: dir, eventsClient: events, updates: newUpdateManager(dir),
+		authDir: dir, backupDir: dir, restoreDir: dir, eventsClient: events, certClient: certClient, updates: newUpdateManager(dir),
 		sessions: map[string]webSession{}, rates: map[string]rate{}, loginGate: make(chan struct{}, 1),
 	}
 }
@@ -200,7 +204,12 @@ func (s *webServer) proxy(client *http.Client) http.HandlerFunc {
 			if panelHost, _ := v["panelHost"].(string); panelHost != "" {
 				h = panelHost
 			}
-			cert := s.certificate("edge:443", h)
+			addr := "edge:443"
+			if s.combinedTLS {
+				addr = "127.0.0.1:443"
+			}
+			cert := s.certificate(addr, h)
+			v["certificateManagement"] = s.combinedTLS
 			v["expires"] = cert.expires
 			v["certStatus"] = cert.status
 			v["certStaging"] = cert.staging
@@ -218,6 +227,7 @@ func (s *webServer) handler() http.Handler {
 	registerSpeed(mux)
 	s.registerAccounts(mux)
 	s.registerUpdates(mux)
+	s.registerCertificate(mux)
 	mux.HandleFunc("POST /api/v1/logout", func(w http.ResponseWriter, r *http.Request) {
 		if c, e := r.Cookie(cookieName); e == nil {
 			s.Lock()
@@ -262,11 +272,12 @@ func (s *webServer) handler() http.Handler {
 		public.ServeHTTP(w, r)
 	})
 }
-func webMain() error {
+func webMain(combinedTLS bool) error {
 	if err := initializeWeb(); err != nil {
 		return err
 	}
 	s := newWebServer("/auth")
+	s.combinedTLS = combinedTLS
 	loglevel.Diagnostics(func() {
 		n := s.apiCalls.Load()
 		mean := s.apiTime.Load() / int64(max(n, 1))
@@ -282,6 +293,11 @@ func webMain() error {
 		return errors.New("не удалось завершить откат настроек при запуске")
 	}
 	go s.updates.schedule()
-	server := &http.Server{Addr: ":8080", Handler: s.handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 45 * time.Second, WriteTimeout: 130 * time.Second, IdleTimeout: 65 * time.Second, MaxHeaderBytes: 32768}
+	// Older Compose files use a separate proxy on the private Docker network.
+	addr := ":8080"
+	if combinedTLS {
+		addr = "127.0.0.1:8080"
+	}
+	server := &http.Server{Addr: addr, Handler: s.handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 45 * time.Second, WriteTimeout: 130 * time.Second, IdleTimeout: 65 * time.Second, MaxHeaderBytes: 32768}
 	return server.ListenAndServe()
 }

@@ -97,6 +97,24 @@ func stagePair(t *testing.T, s site, now time.Time) *x509.Certificate {
 	return leaf
 }
 
+func TestReturnToAutoHonoursFallbackRenewalBoundary(t *testing.T) {
+	now := time.Now().Truncate(time.Second)
+	s := testSite(t, "vpn.example.org", primaryCA)
+	if err := os.MkdirAll(filepath.Dir(s.pem), 0700); err != nil {
+		t.Fatal(err)
+	}
+	live := checkedFallback(t, s.pem, s.host, now.Add(-333*24*time.Hour))
+	renew := live.NotAfter.Add(-30 * 24 * time.Hour)
+	m := monitor{site: s, refresh: now.Add(7 * 24 * time.Hour)}
+	probe := func(time.Time) (*x509.Certificate, bool) { return live, false }
+	if next, err := m.check(now, probe); err != nil || next != "" {
+		t.Fatalf("unexpected restart before renewal: %v", err)
+	}
+	if next, err := m.check(renew, probe); err != nil || next != s.backupConfig {
+		t.Fatalf("did not rotate the reused fallback in time: %v", err)
+	}
+}
+
 func TestMonitorChecksServedCertificateAndRecovers(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	s := testSite(t, "vpn.example.org", stagingCA)

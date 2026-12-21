@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"regexp"
+	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -166,6 +167,24 @@ func launchCollector(command string) error {
 	}
 }
 
+// The supervisor needs to start the API under its own UID and read the LAN
+// discovery volume. Caddy itself only needs the two privileged TCP ports.
+func launchCaddy() error {
+	runtime.LockOSThread()
+	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+		return err
+	}
+	header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+	var caps [2]unix.CapUserData
+	caps[0].Effective = 1 << unix.CAP_NET_BIND_SERVICE
+	caps[0].Permitted = caps[0].Effective
+	if err := unix.Capset(&header, &caps[0]); err != nil {
+		return err
+	}
+	return syscall.Exec("/usr/bin/caddy", []string{"caddy", "run", "--config", "-"},
+		[]string{"PATH=/usr/bin:/bin", "XDG_DATA_HOME=/data", "XDG_CONFIG_HOME=/config", "HOME=/tmp"})
+}
+
 func run() error {
 	if os.Geteuid() == 0 && len(os.Args) == 2 && (os.Args[1] == "events" || os.Args[1] == "check-events") {
 		return launchCollector(os.Args[1])
@@ -177,9 +196,13 @@ func run() error {
 			return err
 		}
 		return runVPN()
-	case "web":
+	case "web", "web-local":
 		loglevel.Start()
-		return webMain()
+		return webMain(os.Args[1] == "web-local")
+	case "panel":
+		return syscall.Exec("/usr/local/bin/awg-edge", []string{"awg-edge", "panel"}, os.Environ())
+	case "caddy-run":
+		return launchCaddy()
 	case "events":
 		return eventsMain()
 	case "password":
@@ -217,7 +240,7 @@ func run() error {
 		}
 		return nil
 	default:
-		return errors.New("usage: /app agent|web|events|password|check-{agent,dns,web,events}")
+		return errors.New("usage: /app agent|panel|web|web-local|events|password|check-{agent,dns,web,events}")
 	}
 }
 func main() {

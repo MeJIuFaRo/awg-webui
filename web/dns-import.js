@@ -57,12 +57,6 @@
     const select = form.elements.source;
     const error = form.querySelector('.form-error');
     const tip = form.querySelector('sakuga-tooltip');
-    const drop = form.querySelector('sakuga-dropzone');
-    const root = drop.shadowRoot;
-    const zone = root.querySelector('.zone');
-    const input = root.querySelector('input[type=file]');
-    const reset = root.querySelector('.reset');
-    const label = drop.getAttribute('label');
 
     function switchSource(event) {
       error.textContent = '';
@@ -108,62 +102,8 @@
     }
     dialog.addEventListener('keydown', escapeTip, true);
 
-    root.querySelector('.demo-pill').remove();
-    root.querySelector('.fname').textContent = '';
-    root.querySelector('.impact-doc span').textContent = '';
-    root.querySelector('.sub').textContent = tr('или перетащите его сюда','or drag it here');
-    reset.textContent = tr('Убрать файл','Remove file');
-    for (const name of ['lbl','sub','fname','reset','impact-doc','uploaded','idle-copy','chk']) {
-      root.querySelector('.' + name).part.add(name);
-    }
-    input.tabIndex = -1;
-    input.setAttribute('aria-hidden', 'true');
-    // The vendor opens the picker for any Enter/Space inside the zone.
-    reset.addEventListener('keydown', event => {
-      if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
-    });
-
-    // Sakuga emits only a name and clears its input. Capture the actual File
-    // before its picker and drop handlers run, including repeated selections.
-    let file;
-    function selectFile(next) {
-      file = next;
-      error.textContent = '';
-      drop.toggleAttribute('data-selected', !!file);
-      zone.setAttribute('aria-label', file
-        ? tr(`Выбран файл ${file.name}. Выбрать другой файл`,`Selected file ${file.name}. Choose a different file`)
-        : label);
-    }
-    input.addEventListener('change', () => {
-      if (input.files.length) selectFile(input.files[0]);
-    }, true);
-    zone.addEventListener('drop', event => {
-      const files = event.dataTransfer?.files;
-      if (files?.length === 1) return selectFile(files[0]);
-      // Suppress Sakuga's demo filename for links, text and empty drops.
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      drop.setHover(false);
-      drop.reset();
-      selectFile(null);
-      error.textContent = tr('Перетащите один текстовый файл.','Drop one text file.');
-      motion.result(error, true);
-    }, true);
-    reset.addEventListener('click', () => {
-      selectFile(null);
-      zone.focus();
-    });
-    form.addEventListener('formdata', event => {
-      if (file && select.value === 'file') event.formData.set('file', file);
-    });
-    dialog.addEventListener('close', () => {
-      file = null;
-      dialog.removeEventListener('keydown', escapeTip, true);
-      // The shared Sakuga clock retains registered back canvases.
-      const canvas = root.querySelector('canvas.back');
-      canvas.remove();
-      canvas.width = canvas.height = 0;
-    }, {once: true});
+    dialog.addEventListener('close', () => dialog.removeEventListener('keydown', escapeTip, true), {once:true});
+    AWGFields.bindFile(form.querySelector('sakuga-dropzone'), 'file', () => select.value === 'file');
   }
 
   async function readSource(form, spec, item) {

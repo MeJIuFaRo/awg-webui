@@ -42,7 +42,7 @@ func (l *lanSite) certificate(now time.Time) error {
 // after Caddy has generated the HTTP routes and ACME issuer configuration.
 func (l lanSite) adapt(config string, internal []string) (string, error) {
 	if len(l.ips) > 0 {
-		config += fmt.Sprintf("\nhttps://%s {\n%s tls %s %s\n encode zstd gzip\n reverse_proxy web:8080\n}\n", strings.Join(l.ips, ", https://"), accessLog, l.pem, l.pem)
+		config += fmt.Sprintf("\nhttps://%s {\n%s tls %s %s\n encode zstd gzip\n reverse_proxy 127.0.0.1:8080\n}\n", strings.Join(l.ips, ", https://"), accessLog, l.pem, l.pem)
 	}
 	cmd := exec.Command("caddy", "adapt", "--adapter", "caddyfile", "--config", "-")
 	cmd.Stdin = strings.NewReader(config)

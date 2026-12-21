@@ -85,7 +85,7 @@
     // Animate the contents, never the outer dialog or its focus trap.
     dismissAt=fx.at(dialog,.5,.5);
     enter(dialog.querySelector('.modal-inner'),22);
-    lift(canvas,!!dialog.querySelector('sakuga-input,sakuga-checkbox,sakuga-select,sakuga-progress'));
+    lift(canvas,!!dialog.querySelector('sakuga-input,sakuga-checkbox,sakuga-select,sakuga-progress,#certificate-files'));
     lift(toasts,toasts.childElementCount>0);
     protectQR();
   }

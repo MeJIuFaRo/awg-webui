@@ -19,13 +19,13 @@ OLD = "v0.6.3"
 JOB = {"version": TAG, "id": "0a" * 16}
 REQUEST = json.dumps(JOB).encode() + b"\n"
 LATEST = {"tag_name": TAG, "draft": False, "prerelease": False}
-ROLES = {"web": "web", "events": "web", "awg": "awg", "edge": "edge", "warp": "warp", "updater": "updater"}
+ROLES = {"web": "web", "events": "web", "awg": "awg", "warp": "warp", "updater": "updater"}
 REPOS = {role: "mejiufaro/awg-webui" + ("" if role == "web" else "-" + role)
          for role in set(ROLES.values())}
-DIGESTS = {role: "sha256:" + digit * 64 for role, digit in zip(sorted(REPOS), "12345")}
+DIGESTS = {role: "sha256:" + digit * 64 for role, digit in zip(sorted(REPOS), "1234")}
 MANIFEST = {"version": TAG, "images": DIGESTS}
-OLD_IDS = {name: "sha256:" + digit * 64 for name, digit in zip([*ROLES, "unbound"], "156789a")}
-NEW_IDS = {name: "sha256:" + dict(zip(sorted(REPOS), "bcde0"))[role] * 64 for name, role in ROLES.items()}
+OLD_IDS = {name: "sha256:" + digit * 64 for name, digit in zip([*ROLES, "unbound"], "156789")}
+NEW_IDS = {name: "sha256:" + dict(zip(sorted(REPOS), "bcde"))[role] * 64 for name, role in ROLES.items()}
 NEW_IDS["unbound"] = OLD_IDS["unbound"]
 PULLED_ID = "sha256:" + "f" * 64
 TARGETS = {role: repo + ":latest" for role, repo in REPOS.items()}
@@ -33,7 +33,7 @@ TARGETS = {role: repo + ":latest" for role, repo in REPOS.items()}
 
 def preview():
     text = COMPOSE.decode()
-    for service in ("events", "web", "awg", "edge", "warp"):
+    for service in ("events", "web", "awg", "warp"):
         role = ROLES[service]
         text = text.replace(f"image: {REPOS[role]}:latest",
                             f"image: awg-webui/{role}:0.6.0-{service}-12fd5532\n    pull_policy: never", 1)
@@ -58,7 +58,6 @@ class PanelUpdateTest(unittest.TestCase):
         self.patch("TEMPLATE", directory / "trusted.yaml")
         updater.TEMPLATE.write_bytes(COMPOSE)
         self.patch("installation_file", return_value="/opt/awg-webui/docker-compose.yaml")
-        self.patch("verify_runtime", return_value="mvance/unbound:test")
         self.patch("check_paths")
         self.lock = self.patch("locks", side_effect=lambda: contextlib.nullcontext())
         self.latest = LATEST
@@ -70,6 +69,7 @@ class PanelUpdateTest(unittest.TestCase):
         self.health_version = TAG
         self.rollback_version = OLD
         self.running = OLD_IDS
+        self.unhealthy = set()
         self.ups = []
         self.fail_up = set()
         self.fail_pull = False
@@ -98,24 +98,37 @@ class PanelUpdateTest(unittest.TestCase):
 
     def run_docker(self, *args, data=b"", timeout=0):
         if args[0] == "compose":
+            if "config" in args:
+                services = {name: {} for name in ROLES}
+                services["unbound"] = {"image": "mvance/unbound:1.22.0"}
+                return json.dumps({"name": updater.PROJECT, "services": services})
             if "exec" in args:
                 self.assertEqual(args[-5:], ("exec", "-T", "web", "cat", "/web/release-version"))
                 return self.current
-            if "ps" in args:
-                return "\n".join(str(index) * 64 for index in range(7))
             if "up" in args:
                 self.assertIn("--wait", args)
                 self.assertIn("--no-build", args)
                 self.assertEqual(args[args.index("--pull") + 1], "never")
-                self.assertEqual(set(args[-7:]), set(OLD_IDS))
+                self.assertEqual(set(args[-6:]), set(OLD_IDS))
                 self.ups.append(json.loads(data)["services"])
                 if len(self.ups) in self.fail_up:
                     raise subprocess.TimeoutExpired("up", 120)
                 self.current, self.running = ((self.health_version, NEW_IDS) if len(self.ups) == 1
                                               else (self.rollback_version, OLD_IDS))
                 return ""
+        if args[:2] == ("container", "ls"):
+            self.assertIn("--all", args)
+            self.assertIn(f"label=com.docker.compose.project={updater.PROJECT}", args)
+            return "\n".join(str(index) * 64 for index in range(len(self.running)))
         if args[:2] == ("container", "inspect"):
-            return "\n".join(f"{name} {image} running healthy" for name, image in self.running.items())
+            if "--format" in args:
+                return "\n".join(f"{name} {image} running {'unhealthy' if name in self.unhealthy else 'healthy'}"
+                                 for name, image in self.running.items())
+            return json.dumps([
+                {"Config": {"Labels": {"com.docker.compose.project": updater.PROJECT,
+                                       "com.docker.compose.service": name}, "Env": []}, "Mounts": []}
+                for name in self.running
+            ])
         if args[:2] == ("image", "inspect"):
             if args[-1].startswith("mvance/unbound:"):
                 return OLD_IDS["unbound"]
@@ -189,7 +202,7 @@ class PanelUpdateTest(unittest.TestCase):
         connection.sendall.assert_called_once()
         self.assertEqual(json.loads(self.status.read_bytes())["phase"], "done")
         self.assertEqual([c.args[1] for c in self.progress.call_args_list],
-                         ["queued", "verify", "pull", "pull", "pull", "pull", "pull", "apply", "health", "done"])
+                         ["queued", "verify", "pull", "pull", "pull", "pull", "apply", "health", "done"])
 
     def test_read_timeout_rejects_without_locking(self):
         connection = Mock()
@@ -214,7 +227,8 @@ class PanelUpdateTest(unittest.TestCase):
             self.run_job("failed")
         self.current = OLD
         for bad in ({"version": OLD}, {"images": {}}, {"images": {**DIGESTS, "web": None}},
-                    {"images": {**DIGESTS, "edge": "sha256:" + "5" * 63}},
+                    {"images": {**DIGESTS, "edge": "sha256:" + "5" * 64}},
+                    {"images": {name: value for name, value in DIGESTS.items() if name != "updater"}},
                     {"images": {**DIGESTS, "awg": "outside:latest"}},
                     {"images": {**DIGESTS, "unbound": DIGESTS["warp"]}}):
             self.manifest = {**MANIFEST, **bad}
@@ -366,7 +380,7 @@ class PanelUpdateTest(unittest.TestCase):
 
     def test_one_restore_error_does_not_skip_other_tags(self):
         self.tags.clear()
-        self.fail_tag = TARGETS["edge"]
+        self.fail_tag = TARGETS["warp"]
         def fail_first(*args, **kwargs):
             if args[:2] == ("image", "rm") and args[-1] == TARGETS["web"]:
                 raise OSError("sensitive message")
@@ -377,10 +391,16 @@ class PanelUpdateTest(unittest.TestCase):
         self.assertEqual(self.journal.getvalue(),
                          "stage=retag error=CalledProcessError\nstage=rollback-tags error=OSError\n")
 
-    def test_all_seven_must_be_healthy_before_docker_pull(self):
-        self.running = {name: image for name, image in OLD_IDS.items() if name != "unbound"}
+    def test_all_six_must_be_healthy_before_docker_pull(self):
+        self.unhealthy = {"unbound"}
         self.run_job("failed")
         self.assertFalse(any(c.args[0] == "pull" for c in self.docker.call_args_list))
+
+    def test_old_edge_container_requires_manual_update(self):
+        self.running = {**OLD_IDS, "edge": PULLED_ID}
+        self.run_job("manual")
+        self.fetch.assert_not_called()
+        self.assertFalse(self.ups)
 
     def test_image_mismatch_triggers_rollback_despite_correct_version(self):
         with patch.dict(NEW_IDS, {"events": OLD_IDS["events"]}):

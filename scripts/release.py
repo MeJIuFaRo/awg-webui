@@ -15,8 +15,7 @@ MANIFEST = "deploy/release.json"
 IMAGE = "mejiufaro/awg-webui"
 UNBOUND_IMAGE = "mvance/unbound:1.22.0"
 SERVICES = {
-    "web": "web", "events": "web", "awg": "awg", "warp": "warp", "edge": "edge",
-    "updater": "updater",
+    "web": "web", "events": "web", "awg": "awg", "warp": "warp", "updater": "updater",
 }
 IMAGE_COUNTS = Counter(SERVICES.values())
 NUMBER = r"(?:0|[1-9][0-9]*)"
@@ -47,8 +46,9 @@ def manifest(raw):
         raise ValueError(f"Expected version and images in {MANIFEST}")
     version(data["version"])
     images = data["images"]
-    if not isinstance(images, dict) or images.keys() != IMAGE_COUNTS.keys():
-        raise ValueError(f"Expected images {', '.join(IMAGE_COUNTS)} in {MANIFEST}")
+    expected = IMAGE_COUNTS.keys()
+    if not isinstance(images, dict) or images.keys() != expected:
+        raise ValueError(f"Expected images {', '.join(sorted(expected))} in {MANIFEST}")
     for role, digest in images.items():
         if not isinstance(digest, str) or not re.fullmatch(DIGEST, digest):
             raise ValueError(f"Invalid digest for {role} in {MANIFEST}")
@@ -163,13 +163,13 @@ def notes(tag, repo):
     )
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--before", help="Compare against the previous main SHA")
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--output", type=Path, help="Build files in a new directory")
     output.add_argument("--compose", action="store_true", help="Print the validated Compose template")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     tag, _ = manifest(Path(MANIFEST).read_bytes())
     if args.before is not None:
         tag = candidate(args.before, tag)

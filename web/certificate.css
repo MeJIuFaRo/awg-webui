@@ -1,0 +1,34 @@
+#certificate-settings {
+  border-top:1px solid var(--line);overflow-wrap:anywhere;
+}
+#certificate-settings .detail-row {border-bottom:0}
+#certificate-settings .notice {margin-top:14px}
+#certificate-settings details {margin-bottom:14px;font-size:11px}
+#certificate-settings summary {color:var(--purple);cursor:pointer}
+#certificate-settings code {display:block;margin-top:8px;line-height:1.55}
+#certificate-settings .form-error:not(:empty) {margin:0 0 12px}
+#certificate-actions {display:flex;flex-wrap:wrap;gap:10px}
+#certificate-actions sakuga-button {min-width:0;max-width:100%;flex:1 1 173px}
+#certificate-actions sakuga-button::part(button) {
+  display:flex;align-items:center;justify-content:center;gap:8px;
+  min-height:44px;width:100%;padding:8px 12px;white-space:normal;
+  overflow-wrap:anywhere;font:800 12px/1.35 var(--font-heading)
+}
+#certificate-actions sakuga-button::part(button):enabled:hover {color:var(--purple);border-color:currentColor}
+#certificate-actions svg {flex:none;width:16px;height:16px;color:var(--purple)}
+#modal-form:has(.certificate-change) {grid-template-columns:minmax(0,1fr)}
+#modal-form:has(.certificate-change) .form-actions {margin-top:4px}
+#modal-form:has(.certificate-change) .form-error:empty {display:none}
+#modal-form:has(.certificate-change) :is(.notice,.help,small) {
+  font:500 12px/1.5 var(--font-body);
+  color:color-mix(in srgb,var(--muted),var(--ink) 35%)
+}
+#certificate-files {
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:18px;
+}
+#certificate-files .field {grid-template-columns:minmax(0,1fr);align-content:start;text-align:center}
+#certificate-files small span {white-space:nowrap}
+#certificate-files sakuga-dropzone {overflow-clip-margin:9px}
+#certificate-files sakuga-dropzone::part(idle-copy) {padding:0 14px}
+#certificate-files sakuga-dropzone::part(lbl) {font-size:14px;padding:0}
+#certificate-files sakuga-dropzone::part(reset) {min-height:32px}
