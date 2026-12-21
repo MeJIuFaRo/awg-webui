@@ -2,6 +2,7 @@
 # Cold backup from the Compose directory on the local Docker host.
 set -eu
 exec python3 - "$@" <<'PY'
+from contextlib import contextmanager
 import fcntl
 import gzip
 import json
@@ -20,6 +21,7 @@ VOLUMES = (
     "traffic", "wgcf-state", "masque-account", "events", "restore",
 )
 CACHE = "masque-cache"
+DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
 def docker_output(*args):
@@ -35,6 +37,27 @@ def volume_path(volume, root):
     if path != root / name / "_data" or not path.is_dir():
         raise ValueError(f"Volume is not accessible at its local Docker mountpoint: {name}")
     return path
+
+
+@contextmanager
+def update_lock(root_fd):
+    try:
+        volume = os.open("awg-webui_update-run", DIRECTORY, dir_fd=root_fd)
+    except FileNotFoundError:
+        yield  # Older deployments have no updater volume.
+        return
+    try:
+        lock = os.open("_data", DIRECTORY, dir_fd=volume)
+    finally:
+        os.close(volume)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise ValueError("An update or panel write is in progress. Try again after it completes.") from error
+        yield
+    finally:
+        os.close(lock)
 
 
 def regular_or_directory(member):
@@ -110,10 +133,12 @@ for operation_signal in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
     signal.signal(operation_signal, interrupt)
 try:
     volume_root = Path(docker_output("info", "--format", "{{.DockerRootDir}}")).resolve(strict=True) / "volumes"
-    lock = os.open(volume_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    lock = os.open(volume_root, DIRECTORY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        backup(Path(sys.argv[1]), volume_root)
+        # Keep the transaction lock through the restart in backup's finally block.
+        with update_lock(lock):
+            backup(Path(sys.argv[1]), volume_root)
     finally:
         os.close(lock)
 except BlockingIOError:

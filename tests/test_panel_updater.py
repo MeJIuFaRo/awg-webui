@@ -19,13 +19,13 @@ OLD = "v0.6.3"
 JOB = {"version": TAG, "id": "0a" * 16}
 REQUEST = json.dumps(JOB).encode() + b"\n"
 LATEST = {"tag_name": TAG, "draft": False, "prerelease": False}
-ROLES = {"web": "web", "events": "web", "awg": "awg", "edge": "edge", "warp": "warp"}
+ROLES = {"web": "web", "events": "web", "awg": "awg", "edge": "edge", "warp": "warp", "updater": "updater"}
 REPOS = {role: "mejiufaro/awg-webui" + ("" if role == "web" else "-" + role)
          for role in set(ROLES.values())}
-DIGESTS = {role: "sha256:" + digit * 64 for role, digit in zip(sorted(REPOS), "1234")}
+DIGESTS = {role: "sha256:" + digit * 64 for role, digit in zip(sorted(REPOS), "12345")}
 MANIFEST = {"version": TAG, "images": DIGESTS}
-OLD_IDS = {name: "sha256:" + digit * 64 for name, digit in zip([*ROLES, "unbound"], "56789a")}
-NEW_IDS = {name: "sha256:" + dict(zip(sorted(REPOS), "bcde"))[role] * 64 for name, role in ROLES.items()}
+OLD_IDS = {name: "sha256:" + digit * 64 for name, digit in zip([*ROLES, "unbound"], "156789a")}
+NEW_IDS = {name: "sha256:" + dict(zip(sorted(REPOS), "bcde0"))[role] * 64 for name, role in ROLES.items()}
 NEW_IDS["unbound"] = OLD_IDS["unbound"]
 PULLED_ID = "sha256:" + "f" * 64
 TARGETS = {role: repo + ":latest" for role, repo in REPOS.items()}
@@ -53,6 +53,12 @@ class PanelUpdateTest(unittest.TestCase):
         self.patch("COMPOSE", self.compose)
         self.patch("ENV", self.env)
         self.patch("RUN", directory)
+        self.patch("event")
+        self.patch("SNAPSHOT", directory / "snapshot")
+        self.patch("TEMPLATE", directory / "trusted.yaml")
+        updater.TEMPLATE.write_bytes(COMPOSE)
+        self.patch("installation_file", return_value="/opt/awg-webui/docker-compose.yaml")
+        self.patch("verify_runtime", return_value="mvance/unbound:test")
         self.patch("check_paths")
         self.lock = self.patch("locks", side_effect=lambda: contextlib.nullcontext())
         self.latest = LATEST
@@ -96,12 +102,12 @@ class PanelUpdateTest(unittest.TestCase):
                 self.assertEqual(args[-5:], ("exec", "-T", "web", "cat", "/web/release-version"))
                 return self.current
             if "ps" in args:
-                return "\n".join(str(index) * 64 for index in range(6))
+                return "\n".join(str(index) * 64 for index in range(7))
             if "up" in args:
                 self.assertIn("--wait", args)
                 self.assertIn("--no-build", args)
                 self.assertEqual(args[args.index("--pull") + 1], "never")
-                self.assertEqual(set(args[-6:]), set(OLD_IDS))
+                self.assertEqual(set(args[-7:]), set(OLD_IDS))
                 self.ups.append(json.loads(data)["services"])
                 if len(self.ups) in self.fail_up:
                     raise subprocess.TimeoutExpired("up", 120)
@@ -183,7 +189,7 @@ class PanelUpdateTest(unittest.TestCase):
         connection.sendall.assert_called_once()
         self.assertEqual(json.loads(self.status.read_bytes())["phase"], "done")
         self.assertEqual([c.args[1] for c in self.progress.call_args_list],
-                         ["queued", "verify", "pull", "pull", "pull", "pull", "apply", "health", "done"])
+                         ["queued", "verify", "pull", "pull", "pull", "pull", "pull", "apply", "health", "done"])
 
     def test_read_timeout_rejects_without_locking(self):
         connection = Mock()
@@ -227,12 +233,21 @@ class PanelUpdateTest(unittest.TestCase):
         self.assertFalse(self.ups)
         self.assertFalse(any(c.args[0] == "pull" for c in self.docker.call_args_list))
 
-    def test_success_for_latest_and_independent_local_previews(self):
-        for source in (COMPOSE, preview()):
+    def test_local_changes_require_manual_upgrade_before_compose(self):
+        for source in (preview(), COMPOSE + b"\ninclude: [untrusted.yaml]\n",
+                       COMPOSE.replace(b"webui-updater:latest", b"webui-updater:v0.7.3")):
+            self.compose.write_bytes(source)
+            self.run_job("manual")
+            self.docker.assert_not_called()
+            self.fetch.assert_not_called()
+
+    def test_success_for_latest_and_crlf(self):
+        for source in (COMPOSE, COMPOSE.replace(b"\n", b"\r\n")):
             self.tags.clear()
             self.compose.write_bytes(source)
             self.run_job("done")
-            self.assertEqual(self.compose.read_bytes(), COMPOSE)
+            self.assertEqual(self.compose.read_bytes(), source)
+            self.assertEqual(self.ups[0]["updater"]["volumes"][0]["source"], "/opt/awg-webui/docker-compose.yaml")
             pulls = [c.args[1] for c in self.docker.call_args_list if c.args[0] == "pull"]
             self.assertCountEqual(pulls, [f"{repo}@{DIGESTS[role]}" for role, repo in REPOS.items()])
             self.assertEqual(len(self.ups), 1)
@@ -362,7 +377,7 @@ class PanelUpdateTest(unittest.TestCase):
         self.assertEqual(self.journal.getvalue(),
                          "stage=retag error=CalledProcessError\nstage=rollback-tags error=OSError\n")
 
-    def test_all_six_must_be_healthy_before_docker_pull(self):
+    def test_all_seven_must_be_healthy_before_docker_pull(self):
         self.running = {name: image for name, image in OLD_IDS.items() if name != "unbound"}
         self.run_job("failed")
         self.assertFalse(any(c.args[0] == "pull" for c in self.docker.call_args_list))
@@ -373,11 +388,10 @@ class PanelUpdateTest(unittest.TestCase):
         self.assertEqual(len(self.ups), 2)
 
     def test_wrong_version_and_wait_failure_restore_separate_images(self):
-        self.compose.write_bytes(preview())
         for self.fail_up, self.health_version in ((set(), OLD), ({1}, TAG)):
             self.run_job("rolled_back")
             self.assertEqual(len(self.ups), 2)
-            self.assertEqual(self.compose.read_bytes(), preview())
+            self.assertEqual(self.compose.read_bytes(), COMPOSE)
             for service in ROLES:
                 rollback = self.ups[1][service]["image"]
                 self.assertIn(("image", "tag", OLD_IDS[service], rollback),
@@ -393,7 +407,8 @@ class PanelUpdateTest(unittest.TestCase):
 @unittest.skipUnless(os.name == "posix", "Linux directory locks and process groups")
 class LinuxTest(unittest.TestCase):
     def test_timeout_stops_compose_plugin_before_rollback(self):
-        with patch.object(subprocess, "Popen") as popen, patch.object(os, "killpg") as kill:
+        with patch.object(subprocess, "Popen") as popen, patch.object(os, "killpg") as kill, \
+                patch.dict(os.environ, AWG_INSTALL_FILE="/opt/awg/docker-compose.yaml"):
             process = popen.return_value.__enter__.return_value
             process.communicate.side_effect = subprocess.TimeoutExpired("compose", 240)
             with self.assertRaises(subprocess.TimeoutExpired):
@@ -409,13 +424,10 @@ class LinuxTest(unittest.TestCase):
             root = Path(work)
             run = root / "run"
             run.mkdir()
-            volumes = root / "volumes"
-            volumes.mkdir()
-            with patch.object(updater, "RUN", run), patch.object(updater, "docker", return_value=work):
+            with patch.object(updater, "RUN", run):
                 with updater.locks():
-                    for directory in (run, volumes):
-                        with self.assertRaises(BlockingIOError), updater.locked_directory(directory):
-                            self.fail("double-lock succeeded")
+                    with self.assertRaises(BlockingIOError), updater.locked_directory(run):
+                        self.fail("double-lock succeeded")
                 with updater.locks():
                     pass
                 fd = os.open(run, os.O_RDONLY | os.O_DIRECTORY)

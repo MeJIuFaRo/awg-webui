@@ -5,7 +5,6 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -123,16 +122,17 @@ func (s *webServer) authorize(api *http.ServeMux) http.Handler {
 			failure(w, 403, "Недостаточно прав")
 			return
 		}
-		// During installation the host holds the exclusive lock on this directory.
-		// Let existing mutations finish before accepting an update, including restores.
+		// The updater and cold backups lock the shared directory, even while the control socket is absent.
 		if r.Method != "GET" && pattern != "POST /api/v1/updates/install" && pattern != "POST /api/v1/logout" &&
-			pattern != "POST /api/v1/updates/check" && s.updates.connected() {
-			lock, err := tryRestoreLock(s.updates.runDir, syscall.LOCK_SH)
+			pattern != "POST /api/v1/updates/check" {
+			lock, err := s.updates.lockWrites()
 			if err != nil {
-				failure(w, 409, "Выполняется обновление панели")
+				failure(w, 409, "Выполняется обновление, резервное копирование или восстановление")
 				return
 			}
-			defer lock.Close()
+			if lock != nil {
+				defer lock.Close()
+			}
 		}
 		user := sessionIdentity{a.public(), b.Languages[a.ID]}
 		ctx := context.WithValue(r.Context(), accountContext{}, principal{user, session.version})

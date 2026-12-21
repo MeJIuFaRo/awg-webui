@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -67,6 +68,29 @@ func TestJournalDefaultsAndPagination(t *testing.T) {
 		if err != nil || strings.Contains(string(b), "DEBUG") || strings.Contains(string(b), "INFO") {
 			t.Fatal("disabled levels on disk")
 		}
+	}
+}
+
+func TestJournalPublishesUpdaterEvent(t *testing.T) {
+	j := testJournal(t, t.TempDir(), "UTC")
+	entry, ok := parseEvent(eventPacket(27, "awg-ui-updater", "WARNING Update phase=rollback"), eventParseNow)
+	if !ok {
+		t.Fatal("updater event was rejected")
+	}
+	if err := j.write(entry, eventParseNow); err != nil {
+		t.Fatal(err)
+	}
+	page := journalAPI(t, j, "GET", "events", "", 200)
+	if !slices.Contains(page["services"].([]any), "updater") {
+		t.Fatalf("updater missing from journal sources: %v", page["services"])
+	}
+	rows := page["events"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("expected one event, got %v", rows)
+	}
+	row := rows[0].(map[string]any)
+	if row["service"] != "updater" || row["message"] != "Update phase=rollback" || row["level"] != "WARNING" {
+		t.Fatalf("unexpected updater event: %v", row)
 	}
 }
 

@@ -13,7 +13,7 @@
     switch (service) {
       case 'awg': return 'amnezia-awg2';
       case 'unbound': return 'amnezia-dns';
-      case 'web': case 'events': case 'edge': case 'warp':
+      case 'web': case 'events': case 'edge': case 'warp': case 'updater':
         return `${project || 'awg-webui'}-${service}-1`;
       default: return service;
     }

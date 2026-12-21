@@ -1,0 +1,10 @@
+FROM docker:29.10.2-cli@sha256:cc8dfc3346c62e18fef4a763004e6a4a09edbe23c2796b5a531bc416fea27439
+RUN apk add --no-cache python3 ca-certificates && docker compose version && \
+    mkdir -p /project /run/awg-webui-update && chmod 0755 /run/awg-webui-update
+WORKDIR /app
+COPY scripts/panel_updater.py scripts/updater_service.py docker-compose.yaml /app/
+COPY LICENSE docs/THIRD_PARTY_NOTICES.md /usr/share/doc/awg-webui/
+ENV DOCKER_CONFIG=/tmp/docker HOME=/tmp
+USER 0:10001
+ENTRYPOINT ["python3", "-I", "-B", "/app/updater_service.py"]
+CMD ["listen"]

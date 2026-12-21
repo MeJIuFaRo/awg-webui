@@ -17,7 +17,7 @@ import (
 	"time"
 )
 
-var eventServices = []string{"awg", "unbound", "web", "events", "edge", "warp"}
+var eventServices = []string{"awg", "unbound", "web", "events", "edge", "warp", "updater"}
 var eventLevels = []string{"ERROR", "WARNING", "INFO", "DEBUG"}
 
 const (
