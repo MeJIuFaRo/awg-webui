@@ -21,8 +21,9 @@ ENV = Path("/project/.env")
 TEMPLATE = Path(__file__).with_name("docker-compose.yaml")
 PROJECT = os.environ.get("AWG_COMPOSE_PROJECT", "awg-webui")
 REPO = "MeJIuFaRo/awg-webui"
-ROLES = {"web": "web", "events": "web", "awg": "awg", "warp": "warp", "updater": "updater"}
-SERVICES = (*ROLES, "unbound")
+ROLES = {"web": "web", "events": "web", "awg": "awg", "warp": "warp",
+         "updater": "updater", "unbound": "unbound"}
+SERVICES = tuple(ROLES)
 IMAGES = {role: "mejiufaro/awg-webui" + ("" if role == "web" else "-" + role)
           for role in dict.fromkeys(ROLES.values())}
 DIGEST = r"sha256:[0-9a-f]{64}"
@@ -197,9 +198,13 @@ def release(tag, current):
     if not isinstance(manifest, dict) or set(manifest) != {"version", "images"} or manifest["version"] != tag:
         raise ValueError
     images = manifest["images"]
-    if not isinstance(images, dict) or images.keys() != IMAGES.keys():
+    if not isinstance(images, dict) or any(
+            not isinstance(d, str) or not re.fullmatch(DIGEST, d) for d in images.values()):
         raise ValueError
-    if any(not isinstance(d, str) or not re.fullmatch(DIGEST, d) for d in images.values()):
+    if images.keys() == IMAGES.keys() - {"unbound"}:
+        # Older releases run a third-party resolver from the Compose file.
+        raise ManualUpdate
+    if images.keys() != IMAGES.keys() or len(set(images.values())) != len(images):
         raise ValueError
     return ({role: f"{repo}@{images[role]}" for role, repo in IMAGES.items()},
             fetch("raw.githubusercontent.com", base + "docker-compose.yaml"))
@@ -287,6 +292,8 @@ def verify_runtime():
             raise ManualUpdate
         seen.add(name)
         desired = config["services"][name]
+        if desired.get("image") != IMAGES[ROLES[name]] + ":latest":
+            raise ManualUpdate
         current = dict(item.split("=", 1) for item in live["Env"] if "=" in item)
         if any(current.get(k) != v for k, v in desired.get("environment", {}).items()):
             raise ManualUpdate
@@ -309,7 +316,6 @@ def verify_runtime():
         verify_volumes(container, volumes)
     if seen != set(SERVICES):
         raise ManualUpdate
-    return config["services"]["unbound"]["image"]
 
 
 def active():
@@ -383,14 +389,12 @@ def update(job):
     deadline = time.monotonic() + 25 * 60
     status(job, "verify", 5)
     source, environment = snapshot()
-    pinned_dns = verify_runtime()
+    verify_runtime()
     current = installed()
     refs, remote = release(job["version"], current)
     if comparable(source) != comparable(remote):
         raise ManualUpdate
     old = active()
-    if docker("image", "inspect", "--format", "{{.Id}}", pinned_dns) != old["unbound"]:
-        raise ManualUpdate
     # A prior manual pull can put :latest on a different image from the
     # running service. Snapshot every tag, including absent ones, up front.
     before = {repo + ":latest": tag_id(repo + ":latest") for repo in IMAGES.values()}
@@ -404,7 +408,8 @@ def update(job):
         ids[role] = docker("image", "inspect", "--format", "{{.Id}}", ref)
         if not re.fullmatch(DIGEST, ids[role]):
             raise ValueError
-    if active() != old or verify_runtime() != pinned_dns or any(tag_id(target) != prior for target, prior in before.items()):
+    verify_runtime()
+    if active() != old or any(tag_id(target) != prior for target, prior in before.items()):
         raise ManualUpdate
 
     # A local preview may use different web and events builds. Pin both
@@ -413,7 +418,6 @@ def update(job):
     for name in ROLES:
         docker("image", "tag", old[name], previous[name])
     expected = {name: ids[role] for name, role in ROLES.items()}
-    expected["unbound"] = old["unbound"]
     targets = {repo + ":latest": ids[role] for role, repo in IMAGES.items()}
     changed = {}
     check_paths()

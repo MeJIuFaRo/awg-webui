@@ -14,8 +14,8 @@ import time
 PROJECT = "awgqa08" + secrets.token_hex(8)
 OWNER = "org.awg-webui.qa"
 LABEL = OWNER + "=" + PROJECT
-ROLES = ("web", "awg", "warp", "updater")
-SERVICES = {*ROLES, "events", "unbound"}
+ROLES = ("web", "awg", "warp", "updater", "unbound")
+SERVICES = {*ROLES, "events"}
 OLD, BAD, GOOD = "v0.8.0", "v0.8.1", "v0.8.2"
 RUN = "/run/awg-webui-update"
 DOCKER = ("docker", "--host", "unix:///var/run/docker.sock")
@@ -26,8 +26,8 @@ def docker(*args, cwd=None, timeout=60):
     return subprocess.check_output((*DOCKER, *args), cwd=cwd, env=env, text=True, timeout=timeout).strip()
 
 
-def tag(name):
-    return f"{PROJECT}/{name}:latest"
+def tag(name, version="latest"):
+    return f"{PROJECT}/{name}:{version}"
 
 
 def require(condition, reason):
@@ -43,6 +43,7 @@ import os
 from pathlib import Path
 import socket
 import sys
+import time
 sys.path.insert(0, "/app")
 import updater_service as service
 e = service.engine
@@ -64,16 +65,26 @@ def release(tag, current):
     assert not (directory.parent / "events/private").exists()
     assert not Path("/qa-events/events/private").exists()
     (e.RUN / ("logging-isolated-" + tag)).touch()
-    return dict.fromkeys(e.IMAGES, PROJECT + "/" + tag + ":latest"), e.TEMPLATE.read_bytes()
+    return {role: repo + ":" + tag for role, repo in e.IMAGES.items()}, e.TEMPLATE.read_bytes()
 real = e.docker
 def local(*args, **kwargs):
     if args[0] == "pull":
-        assert args[1] in (PROJECT + "/v0.8.1:latest", PROJECT + "/v0.8.2:latest")
+        assert args[1] in {repo + ":" + tag for repo in e.IMAGES.values() for tag in ("v0.8.1", "v0.8.2")}
         return ""
     return real(*args, **kwargs)
 e.release, e.docker = release, local
 if sys.argv[1] == "listen" and VERSION == "v0.8.1":
-    (e.RUN / "bad-started").touch()
+    # Fail the replacement listener only after the new resolver is running.
+    # The final state alone cannot distinguish rollback from a skipped service.
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        if e.docker("ps", "--quiet", "--filter", "label=com.docker.compose.project=" + PROJECT,
+                    "--filter", "label=com.docker.compose.service=unbound",
+                    "--filter", "ancestor=" + e.IMAGES["unbound"] + ":" + VERSION,
+                    "--filter", "health=healthy"):
+            (e.RUN / "bad-started").touch()
+            break
+        time.sleep(0.25)
     sys.exit(1)
 service.main(sys.argv[1])
 """
@@ -90,13 +101,13 @@ with socket.socket(socket.AF_UNIX) as conn:
 
 def template():
     raw = Path(__file__).resolve().parents[1].joinpath("docker-compose.yaml").read_text()
-    header = raw[raw.index("x-runtime:"):raw.index("\nservices:\n")]
+    header = raw[raw.index("x-runtime:"):raw.index("\nservices:\n") + 1]
     updater = raw[raw.index("  updater:\n"):raw.index("  web:\n", raw.index("  updater:\n"))]
     updater = updater.replace("mejiufaro/awg-webui-updater:latest", tag("updater"))
     require("image: " + tag("updater") in updater and "network_mode: none" in updater, "unexpected updater")
     result = header + "services:\n" + updater
     for service in sorted(SERVICES - {"updater"}):
-        image = tag({"events": "web", "unbound": OLD}.get(service, service))
+        image = tag("web" if service == "events" else service)
         result += f"""  {service}:
     image: {image}
     network_mode: none
@@ -112,6 +123,8 @@ def template():
             result += f"    volumes: [updater_data:{RUN}:ro]\n"
         elif service == "events":
             result += "    volumes: [events_data:/qa-events]\n"
+        elif service == "unbound":
+            result += "    volumes: [*log-mount]\n"
     return result + "volumes:\n" + "".join(
         f"  {v}:\n    labels: [{LABEL}]\n" for v in ("updater_data", "events_data"))
 
@@ -130,12 +143,15 @@ CMD ["listen"]
     for version in (OLD, BAD, GOOD):
         (context / "qa.py").write_text(f"PROJECT={PROJECT!r}\nVERSION={version!r}\n" + WRAPPER)
         (context / "release-version").write_text(version + "\n")
-        docker("build", "--quiet", "--network=none", "--pull=false",
-               "--tag", tag(version), ".", cwd=context, timeout=120)
-        ids[version] = docker("image", "inspect", "--format", "{{.Id}}", tag(version))
-        require(re.fullmatch("sha256:[0-9a-f]{64}", ids[version]), "invalid build ID")
+        for role in ROLES:
+            ref = tag(role, version)
+            docker("build", "--quiet", "--network=none", "--pull=false", "--label", OWNER + ".role=" + role,
+                   "--tag", ref, ".", cwd=context, timeout=120)
+            image = docker("image", "inspect", "--format", "{{.Id}}", ref)
+            require(re.fullmatch("sha256:[0-9a-f]{64}", image) and image not in ids.values(), "invalid build ID")
+            ids[version, role] = image
     for role in ROLES:
-        docker("image", "tag", ids[OLD], tag(role))
+        docker("image", "tag", ids[OLD, role], tag(role))
     return ids
 
 
@@ -166,19 +182,20 @@ def test_stack(directory, ids):
         services = {}
         for item in containers:
             labels = item["Config"]["Labels"]
-            role = labels["com.docker.compose.service"]
+            service = labels["com.docker.compose.service"]
+            role = "web" if service == "events" else service
             require(labels["com.docker.compose.project"] == PROJECT and
                     item["State"]["Health"]["Status"] == "healthy" and
-                    item["Image"] == ids[OLD if role == "unbound" else version], role)
-            services[role] = item["Id"]
+                    item["Image"] == ids[version, role], service)
+            services[service] = item["Id"]
         require(set(services) == SERVICES and web("cat", "/web/release-version") == version, "version")
         require(compose("exec", "-T", "updater", "cat", "/run/awg-logging/public") == PROJECT,
                 "updater cannot read the logging subpath")
         compose("exec", "-T", "updater", "test", "!", "-e", "/run/awg-logging/events/private")
         require(request({}) == {"accepted": False, "error": "invalid"}, "listener unavailable")
         for role in ROLES:
-            require(docker("image", "inspect", "--format", "{{.Id}}", tag(role)) == ids[version], role)
-        return services["updater"]
+            require(docker("image", "inspect", "--format", "{{.Id}}", tag(role)) == ids[version, role], role)
+        return services
 
     compose("up", "--pull", "never", "--no-build", "--wait", "--wait-timeout", "40")
     compose("exec", "-T", "events", "sh", "-ec",
@@ -200,8 +217,10 @@ def test_stack(directory, ids):
         if version == BAD:
             web("test", "-f", RUN + "/bad-started")
         current = verify(OLD if version == BAD else GOOD)
-        require(current != previous, "updater was not recreated")
-        print(PROJECT, phase, previous[:12], "->", current[:12], "worker logging isolation verified", flush=True)
+        for name in ("updater", "unbound"):
+            require(current[name] != previous[name], name + " was not recreated")
+            print(PROJECT, phase, name, previous[name][:12], "->", current[name][:12], flush=True)
+        print(PROJECT, "worker logging isolation verified", flush=True)
         previous = current
 
 
@@ -219,8 +238,8 @@ def cleanup():
     for volume in docker("volume", "ls", "-q", "--filter", "label=" + LABEL).splitlines():
         if volume in (PROJECT + "_updater_data", PROJECT + "_events_data"):
             docker("volume", "rm", volume)
-    allowed = {tag(name) for name in (*ROLES, OLD, BAD, GOOD)}
-    for service in SERVICES - {"unbound"}:
+    allowed = {tag(role, version) for role in ROLES for version in ("latest", OLD, BAD, GOOD)}
+    for service in SERVICES:
         allowed.update((f"{PROJECT}/rollback:{service}", f"awg-webui/rollback:{PROJECT}-{service}"))
     images = docker("image", "ls", "--filter", "label=" + LABEL, "--format", "{{.Repository}}:{{.Tag}}")
     for name in allowed.intersection(images.splitlines()):

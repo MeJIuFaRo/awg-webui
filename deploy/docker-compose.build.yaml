@@ -5,6 +5,10 @@ x-web-build: &web-build
 services:
   events: *web-build
   web: *web-build
+  unbound:
+    image: awg-webui/unbound:local
+    build: {context: ., dockerfile: deploy/Dockerfile.unbound}
+    pull_policy: build
   updater:
     image: awg-webui/updater:local
     build: {context: ., dockerfile: deploy/Dockerfile.updater}

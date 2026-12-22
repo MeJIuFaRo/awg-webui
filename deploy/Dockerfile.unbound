@@ -1,0 +1,9 @@
+FROM mvance/unbound:1.22.0
+
+# Fail the build if the upstream setup no longer ends by launching Unbound.
+RUN grep -qx 'exec /opt/unbound/sbin/unbound -d -c /opt/unbound/etc/unbound/unbound.conf' /unbound.sh \
+    && mkdir -p /usr/local/lib \
+    && sed 's|^exec /opt/unbound/sbin/unbound -d -c .*|exit 0|' /unbound.sh > /usr/local/lib/awg-unbound-setup.sh \
+    && /bin/bash -n /usr/local/lib/awg-unbound-setup.sh
+COPY --chmod=0755 deploy/unbound.sh /usr/local/bin/awg-unbound
+CMD ["/usr/local/bin/awg-unbound"]

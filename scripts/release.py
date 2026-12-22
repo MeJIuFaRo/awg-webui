@@ -13,11 +13,12 @@ import tempfile
 
 MANIFEST = "deploy/release.json"
 IMAGE = "mejiufaro/awg-webui"
-UNBOUND_IMAGE = "mvance/unbound:1.22.0"
 SERVICES = {
-    "web": "web", "events": "web", "awg": "awg", "warp": "warp", "updater": "updater",
+    "web": "web", "events": "web", "awg": "awg", "warp": "warp",
+    "updater": "updater", "unbound": "unbound",
 }
 IMAGE_COUNTS = Counter(SERVICES.values())
+LAST_FOUR_IMAGE_RELEASE = "v0.9.2"
 NUMBER = r"(?:0|[1-9][0-9]*)"
 TAG = rf"v{NUMBER}\.{NUMBER}\.{NUMBER}"
 DIGEST = r"sha256:[0-9a-f]{64}"
@@ -40,18 +41,23 @@ def unique_keys(pairs):
     return result
 
 
-def manifest(raw):
+def manifest(raw, *, allow_previous=False):
     data = json.loads(raw, object_pairs_hook=unique_keys)
     if not isinstance(data, dict) or set(data) != {"version", "images"}:
         raise ValueError(f"Expected version and images in {MANIFEST}")
     version(data["version"])
     images = data["images"]
-    expected = IMAGE_COUNTS.keys()
+    expected = set(IMAGE_COUNTS)
+    if (allow_previous and data["version"] == LAST_FOUR_IMAGE_RELEASE
+            and isinstance(images, dict) and "unbound" not in images):
+        expected.remove("unbound")
     if not isinstance(images, dict) or images.keys() != expected:
         raise ValueError(f"Expected images {', '.join(sorted(expected))} in {MANIFEST}")
     for role, digest in images.items():
         if not isinstance(digest, str) or not re.fullmatch(DIGEST, digest):
             raise ValueError(f"Invalid digest for {role} in {MANIFEST}")
+    if len(set(images.values())) != len(images):
+        raise ValueError(f"Expected a distinct digest for each image in {MANIFEST}")
     return data["version"], images
 
 
@@ -76,15 +82,11 @@ def release_compose(compose):
             raise ValueError(f"Unexpected number of {repo}:latest image lines")
 
     services = read_services(compose)
-    if set(services) != set(SERVICES) | {"unbound"}:
+    if set(services) != set(SERVICES):
         raise ValueError("Unexpected service set in Compose")
     for service, role in SERVICES.items():
         if services[service].get("image") != images[role]:
             raise ValueError(f"Unexpected image for {service}")
-    # The published file itself must carry the tag, independent of the host environment.
-    unbound_line = rf"(?m)^    image: +{re.escape(UNBOUND_IMAGE)}[ \t]*(?:#.*)?\r?$"
-    if services["unbound"].get("image") != UNBOUND_IMAGE or len(re.findall(unbound_line, text)) != 1:
-        raise ValueError("Expected mvance/unbound:1.22.0 without a digest")
     return compose
 
 
@@ -167,19 +169,25 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--before", help="Compare against the previous main SHA")
     output = parser.add_mutually_exclusive_group()
-    output.add_argument("--output", type=Path, help="Build files in a new directory")
+    output.add_argument("--output", type=Path, help="Build release files in a new directory")
+    output.add_argument("--preview", type=Path, help="Build preview files in a new directory")
     output.add_argument("--compose", action="store_true", help="Print the validated Compose template")
+    output.add_argument("--validate-release", action="store_true", help="Require a complete release manifest")
     args = parser.parse_args(argv)
-    tag, _ = manifest(Path(MANIFEST).read_bytes())
+    raw = Path(MANIFEST).read_bytes()
+    tag, _ = manifest(raw, allow_previous=not (args.output or args.validate_release))
     if args.before is not None:
         tag = candidate(args.before, tag)
-    if (args.output or args.compose) and tag:
+        if tag:
+            manifest(raw)
+    destination = args.output or args.preview
+    if (destination or args.compose) and tag:
         compose_yaml = release_compose(Path("docker-compose.yaml").read_bytes())
         if args.compose:
             sys.stdout.buffer.write(compose_yaml)
         else:
-            package(args.output, tag, compose_yaml)
-            (args.output / "NOTES.md").write_text(notes(tag, os.environ["GITHUB_REPOSITORY"]), encoding="utf-8")
+            package(destination, tag, compose_yaml)
+            (destination / "NOTES.md").write_text(notes(tag, os.environ["GITHUB_REPOSITORY"]), encoding="utf-8")
     if not args.compose:
         print(f"tag={tag}")
 
