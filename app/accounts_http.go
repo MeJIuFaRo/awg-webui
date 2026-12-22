@@ -62,7 +62,7 @@ func (s *webServer) liveAdministrator(w http.ResponseWriter, r *http.Request) bo
 func moderatorRoute(pattern string) bool {
 	switch pattern {
 	case "GET /api/v1/session", "POST /api/v1/logout", "PUT /api/v1/password", "PUT /api/v1/language",
-		"GET /api/v1/status", "GET /api/v1/traffic", "GET /api/v1/warp",
+		"GET /api/v1/status", "GET /api/v1/traffic", "GET /api/v1/warp", "GET /api/v1/relay-options",
 		"GET /api/v1/events", "GET /api/v1/time", "PUT /api/v1/time",
 		"GET /api/v1/speed/ping", "GET /api/v1/speed/download", "POST /api/v1/speed/upload",
 		"POST /api/v1/clients", "PATCH /api/v1/clients/{id}", "DELETE /api/v1/clients/{id}",

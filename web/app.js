@@ -137,14 +137,14 @@ function localizedError(describe) {
 }
 async function api(path,method='GET',body,scope){
   if (!isAdmin() && (path.startsWith('/dns') || path.startsWith('/backup') || path.startsWith('/accounts') ||
-      path.startsWith('/settings/') || path.startsWith('/time/') || path.startsWith('/updates') ||
+      path.startsWith('/settings/') || path.startsWith('/time/') || path.startsWith('/updates') || path.startsWith('/relays') ||
       path === '/restart' || (path === '/warp' && method !== 'GET'))) {
     throw new Error(tr('Недостаточно прав','Insufficient permissions'));
   }
   const signal = scope ? AbortSignal.any([requests.signal,scope]) : requests.signal;
   const options={method,signal,credentials:'same-origin',headers:{Accept:'application/json'}};
-  if(path==='/settings/certificate'){
-    // A redirect must never forward an uploaded private key.
+  if(path==='/settings/certificate' || path.startsWith('/relays')){
+    // A redirect must never forward SSH credentials or an uploaded private key.
     Object.assign(options,{mode:'same-origin',redirect:'error',cache:'no-store'});
   }
   if(method!=='GET'){options.headers['X-AWG']='1';options.headers['Content-Type']='application/json';options.body=JSON.stringify(body??{});}
@@ -161,6 +161,10 @@ async function api(path,method='GET',body,scope){
   if(!response.ok){
     if(path==='/settings/certificate'){
       throw localizedError(()=>AWGCertificate.error(data?.error));
+    }
+    if(path.startsWith('/relays') || path==='/relay-options' ||
+       (path.endsWith('/profile') && typeof data?.error==='string' && data.error.startsWith('relay_'))){
+      throw localizedError(()=>AWGRelays.error(data?.error));
     }
     if(path.startsWith('/updates')){
       throw Object.assign(localizedError(()=>AWGUpdates.error(data.error)),{code:data.error});
@@ -720,13 +724,35 @@ async function showProfile(id) {
   showModal(tr('Профиль подключения','Connection profile'),c.name,`<div class="notice">${tr('Получаем профиль…','Loading profile…')}</div>`,null,'');
   const pending=$('.notice',modal);
   try {
-    const data=await api('/clients/'+encodeURIComponent(id)+'/profile','POST',{});
+    const path='/clients/'+encodeURIComponent(id)+'/profile';
+    const data=await api(path,'POST',{});
     if(!modal.open || !pending.isConnected) return;
-    profile={...data,name:c.name,tab:'conf',qrIndex:0};
+    const current={...data,name:c.name,tab:'conf',qrIndex:0,path,relayId:''};
+    profile=current;
     renderProfile();
+    // Older servers have no relay directory. A slow or failed lookup must
+    // never block the original profile or replace a later client's dialog.
+    AWGRelays.options(api).then(options=>{
+      if(!modal.open || profile!==current)return;
+      current.options=options;
+      bindProfileRelay();
+    });
   } catch(e) {
     if(modal.open && pending.isConnected) { pending.textContent=e.message; motion.result(pending,true); }
   }
+}
+function bindProfileRelay(){
+  const current=profile;
+  const slot=$('.profile-relay',modal);
+  if(!current?.options || !slot)return;
+  AWGRelays.picker(slot,current.options,current.relayId,esc,async relayId=>{
+    const data=await api(current.path,'POST',relayId?{relayId}:{});
+    if(!modal.open || !slot.isConnected || profile!==current)return;
+    if(!data?.config || !data.url)throw new Error(tr('Не удалось получить профиль.','Could not load the profile.'));
+    profile={...data,path:current.path,name:current.name,tab:current.tab,qrIndex:0,options:current.options,relayId};
+    renderProfile();
+    $('#profile-relay',modal)?.focus({preventScroll:true});
+  });
 }
 function validQR(src){return typeof src==='string'&&/^data:image\/png;base64,[A-Za-z0-9+/=\r\n]+$/.test(src);}
 function renderProfile(){
@@ -737,8 +763,20 @@ function renderProfile(){
   const pages=multi?`<div class="qr-pages"><button class="button secondary" data-action="qr-prev" ${prev}>← ${tr('Назад','Back')}</button><strong aria-live="polite">${profile.qrIndex+1} / ${images.length}</strong><button class="button secondary" data-action="qr-next" ${next}>${tr('Далее','Next')} →</button></div>`:'';
   const zoomPages=multi?`<div class="qr-zoom-pages"><button class="icon-button" data-action="qr-prev" ${prev} aria-label="${tr('Предыдущий QR-код','Previous QR code')}">←</button><strong aria-live="polite">${profile.qrIndex+1} / ${images.length}</strong><button class="icon-button" data-action="qr-next" ${next} aria-label="${tr('Следующий QR-код','Next QR code')}">→</button></div>`:'';
   const hint=isConf?tr('Отсканируйте QR-код или скачайте конфигурацию.','Scan the QR code or download the configuration.'):multi?tr('Сканируйте коды по порядку или откройте ссылку в совместимом приложении.','Scan the codes in order or open the link in a compatible app.'):tr('Отсканируйте QR-код или откройте ссылку в совместимом приложении.','Scan the QR code or open the link in a compatible app.');
-  modal.innerHTML=`<div class="modal-inner profile-layout"><div class="qr-zoom-bar"><button class="button secondary" data-action="qr-zoom-close">✕ ${tr('Закрыть','Close')}</button>${zoomPages}</div><div class="profile-display"><div class="profile-qr">${current?`<button class="profile-qr-action" type="button" data-action="qr-zoom" aria-label="${tr('Увеличить QR-код','Enlarge QR code')}"><img src="${current}" alt="${tr('QR-код профиля','Profile QR code')} ${profile.qrIndex+1} ${tr('из','of')} ${images.length}"><span class="qr-expand-hint">⛶ ${tr('Увеличить QR-код','Enlarge QR code')}</span></button>`:`<div class="notice profile-qr-placeholder">${isConf?tr('QR-код недоступен. Скачайте .conf или перейдите к vpn://.','QR code unavailable. Download the .conf file or switch to vpn://.'):tr('QR-код недоступен.','QR code unavailable.')}</div>`}</div></div><div class="profile-info"><div class="modal-head"><div><h2 id="modal-title">${tr('Профиль подключения','Connection profile')}</h2><p>${esc(profile.name)} · ${tr('используйте только на доверенном устройстве','use only on a trusted device')}</p></div><button class="icon-button" data-action="close-modal" aria-label="${tr('Закрыть','Close')}">${icon('close')}</button></div><div class="tabs-line"><button class="button ${isConf?'subtle':'secondary'}" data-action="profile-conf">${tr('Файл .conf','.conf file')}</button><button class="button ${!isConf?'subtle':'secondary'}" data-action="profile-vpn">${tr('Ссылка vpn://','vpn:// link')}</button></div><p class="help">${hint}</p>${pages}<sakuga-copy class="profile-data" label="${isConf?tr('Копировать конфигурацию','Copy configuration'):tr('Копировать ссылку vpn://','Copy vpn:// link')}"></sakuga-copy>${isConf?`<div class="button-row"><button type="button" class="button" data-action="download-profile">${icon('download')} ${tr('Скачать .conf','Download .conf')}</button></div>`:''}</div></div>`;
+  modal.innerHTML=`<div class="modal-inner profile-layout">
+    <div class="qr-zoom-bar"><button class="button secondary" data-action="qr-zoom-close">✕ ${tr('Закрыть','Close')}</button>${zoomPages}</div>
+    <div class="profile-display"><div class="profile-qr">${current?`<button class="profile-qr-action" type="button" data-action="qr-zoom" aria-label="${tr('Увеличить QR-код','Enlarge QR code')}"><img src="${current}" alt="${tr('QR-код профиля','Profile QR code')} ${profile.qrIndex+1} ${tr('из','of')} ${images.length}"><span class="qr-expand-hint">⛶ ${tr('Увеличить QR-код','Enlarge QR code')}</span></button>`:`<div class="notice profile-qr-placeholder">${isConf?tr('QR-код недоступен. Скачайте .conf или перейдите к vpn://.','QR code unavailable. Download the .conf file or switch to vpn://.'):tr('QR-код недоступен.','QR code unavailable.')}</div>`}</div></div>
+    <div class="profile-info">
+      <div class="modal-head"><div><h2 id="modal-title">${tr('Профиль подключения','Connection profile')}</h2><p>${esc(profile.name)} · ${tr('используйте только на доверенном устройстве','use only on a trusted device')}</p></div><button class="icon-button" data-action="close-modal" aria-label="${tr('Закрыть','Close')}">${icon('close')}</button></div>
+      <div class="profile-relay field" hidden></div>
+      <div class="tabs-line"><button class="button ${isConf?'subtle':'secondary'}" data-action="profile-conf">${tr('Файл .conf','.conf file')}</button><button class="button ${!isConf?'subtle':'secondary'}" data-action="profile-vpn">${tr('Ссылка vpn://','vpn:// link')}</button></div>
+      <p class="help">${hint}</p>${pages}
+      <sakuga-copy class="profile-data" label="${isConf?tr('Копировать конфигурацию','Copy configuration'):tr('Копировать ссылку vpn://','Copy vpn:// link')}"></sakuga-copy>
+      ${isConf?`<div class="button-row"><button type="button" class="button" data-action="download-profile">${icon('download')} ${tr('Скачать .conf','Download .conf')}</button></div>`:''}
+    </div>
+  </div>`;
   $('sakuga-copy',modal).value = value || '';
+  bindProfileRelay();
   motion.profile(modal.classList.contains('profile-zoom'));
 }
 function profileZoom(on){if(!modal.open||!profile)return;modal.classList.toggle('profile-zoom',on);motion.profile(on);requestAnimationFrame(()=>$(on?'[data-action="qr-zoom-close"]':'[data-action="qr-zoom"]',modal)?.focus({preventScroll:true}));}
@@ -1420,6 +1458,7 @@ function renderSettings({localize=false}={}){
       ${accountPanel()}
       <awg-speed></awg-speed>
       <section class="card panel settings-card" id="warp-card"></section>
+      ${isAdmin()?'<section class="card panel settings-card" id="relay-settings" aria-labelledby="relay-title"></section>':''}
       <section class="card panel settings-card">
         <div class="panel-head"><div><h2>${tr('Параметры сети','Network settings')}</h2><p>${tr('Текущая конфигурация сервера','Current server configuration')}</p></div>${icon('globe')}</div>
         <div class="detail-list" id="network-settings"></div>
@@ -1458,6 +1497,7 @@ function renderSettings({localize=false}={}){
   if(isAdmin()){
     $('[data-action="create-account"]').addEventListener('click',createAccount);
     AWGCertificate.mount({...eventContext(),refreshStatus:poll});
+    AWGRelays.mount(eventContext());
     loadAccounts();
   }
   mountWarp();

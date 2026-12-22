@@ -1,0 +1,174 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func testRelayInput() relayCreate {
+	return relayCreate{
+		relayAccess: relayAccess{Username: "operator", relayCredentials: relayCredentials{Auth: "password", Password: "only-in-memory"}},
+		Name:        "Office", SSHHost: "ssh.example.org", SSHPort: 22,
+		Endpoint: "relay.example.org", Port: 62000, TargetIP: "10.10.1.2", TargetPort: 40123,
+		Fingerprint: "SHA256:" + base64.RawStdEncoding.EncodeToString(make([]byte, 32)),
+	}
+}
+
+func TestRelayHTTP(t *testing.T) {
+	dir := seedLegacyHTTPAccount(t, accountHTTPLegacyPassword)
+	s := newWebServer(dir)
+	s.updates.runDir = t.TempDir()
+	m := s.relays
+	input := testRelayInput()
+	target := relayTarget{Port: input.TargetPort, Host: input.TargetIP}
+	m.target = func(context.Context) (relayTarget, error) { return target, nil }
+	m.probe = func(_ context.Context, host string, port int) (string, string) {
+		if host != input.SSHHost || port != 22 {
+			t.Fatal("wrong host")
+		}
+		return input.Fingerprint, ""
+	}
+	var calls []string
+	m.execute = func(_ context.Context, action string, item relayEntry, auth relayCredentials) (string, string) {
+		calls = append(calls, action)
+		if item.Fingerprint != input.Fingerprint || auth.Password != input.Password || item.TargetPort != input.TargetPort {
+			t.Fatal("missing host pin, destination or credentials")
+		}
+		if action == "remove" {
+			return "removed", ""
+		}
+		return "active", ""
+	}
+	anon := accountHTTPClient{handler: s.handler()}
+	const root = "/api/v1/relays"
+	anon.call(t, "GET", root, nil, 401)
+	admin, _ := anon.login(t, "admin", accountHTTPLegacyPassword, administrator)
+	admin.create(t, "reader", "moderator-password", moderator)
+	reader, _ := anon.login(t, "reader", "moderator-password", moderator)
+	reader.call(t, "GET", root, nil, 403)
+	for _, path := range []string{"", "/fingerprint", "/test/apply", "/test/remove", "/test/check", "/test/forget"} {
+		reader.call(t, "POST", root+path, input, 403)
+	}
+	insecure := admin.request(t, "POST", root, input)
+	insecure.TLS = nil
+	if admin.serve(insecure).Code != http.StatusForbidden {
+		t.Fatal("accepted credentials in clear text")
+	}
+	admin.call(t, "POST", root+"/fingerprint", object{"sshHost": input.SSHHost, "sshPort": 22}, 200)
+	admin.call(t, "POST", root+"/fingerprint", input, 400)
+	response := admin.call(t, "POST", root, input, 200)
+	var result struct {
+		Relay relayEntry `json:"relay"`
+	}
+	decodeAccountHTTPResponse(t, response, &result)
+	if !result.Relay.valid() || result.Relay.State != "active" {
+		t.Fatal("not active")
+	}
+	admin.call(t, "POST", root, input, 409)
+	metadata, err := os.ReadFile(filepath.Join(dir, relayFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, data := range [][]byte{metadata, response.Body.Bytes(), admin.call(t, "GET", root, nil, 200).Body.Bytes()} {
+		if bytes.Contains(data, []byte(input.Password)) || bytes.Contains(data, []byte("privateKey")) {
+			t.Fatal("credential leaked")
+		}
+	}
+	options := reader.call(t, "GET", "/api/v1/relay-options", nil, 200).Body.String()
+	if !strings.Contains(options, input.Endpoint) || strings.Contains(options, input.SSHHost) ||
+		strings.Contains(options, input.Username) || strings.Contains(options, input.TargetIP) {
+		t.Fatal("moderator options expose private metadata or omit endpoint")
+	}
+	list, err := newRelayManager(dir).load()
+	if err != nil || len(list) != 1 || list[0] != result.Relay {
+		t.Fatal("bad persisted record")
+	}
+	path := root + "/" + result.Relay.ID
+	admin.call(t, "POST", path+"/check", input.relayAccess, 200)
+	target.Port++
+	options = reader.call(t, "GET", "/api/v1/relay-options", nil, 200).Body.String()
+	if strings.Contains(options, input.Endpoint) {
+		t.Fatal("offered stale port")
+	}
+	admin.call(t, "POST", path+"/apply", input.relayAccess, 409)
+	admin.call(t, "POST", path+"/remove", input.relayAccess, 200)
+	if list, err := m.load(); err != nil || len(list) != 0 || strings.Join(calls, ",") != "apply,check,remove" {
+		t.Fatal("unexpected SSH operations")
+	}
+}
+
+func TestRelayInterruptedInstallAndProfile(t *testing.T) {
+	m := newRelayManager(t.TempDir())
+	input := testRelayInput()
+	m.target = func(context.Context) (relayTarget, error) { return relayTarget{Port: input.TargetPort}, nil }
+	outcome := "relay_ssh_auth"
+	m.execute = func(context.Context, string, relayEntry, relayCredentials) (string, string) {
+		return "active", outcome
+	}
+	ctx := context.Background()
+	for _, code := range []string{"relay_ssh_auth", "relay_ssh_timeout"} {
+		outcome = code
+		if _, got := m.change(ctx, "create", "", input, input.relayAccess); got != code {
+			t.Fatal(got)
+		}
+	}
+	rows, err := m.load()
+	if err != nil || len(rows) != 1 || rows[0].State != "pending" {
+		t.Fatal("wrong pending entries")
+	}
+	payload, _ := json.Marshal(object{"relayId": rows[0].ID})
+	if _, code := m.profileRequest(payload); code != "relay_not_found" {
+		t.Fatal("pending route in profile")
+	}
+	outcome = ""
+	if _, code := m.change(ctx, "apply", rows[0].ID, relayCreate{}, input.relayAccess); code != "" {
+		t.Fatal(code)
+	}
+	original := fixture(t)
+	original.Port, original.Cascade, original.CascadePort = input.TargetPort, "default.example.org", 51000
+	p := peer{IP: "10.8.1.1"}
+	p.rotate()
+	_, serverPub := keyPair()
+	for _, tc := range []struct{ body, endpoint string }{
+		{"{}", "default.example.org:51000"},
+		{`{"relayId":"direct"}`, original.Host + ":40123"},
+		{string(payload), "relay.example.org:62000"},
+	} {
+		body, code := m.profileRequest([]byte(tc.body))
+		if code != "" {
+			t.Fatal(code)
+		}
+		cfg, code := profileConfig(original, bytes.NewReader(body))
+		profile := profile(cfg, serverPub, p)
+		if code != "" || !strings.Contains(profile["config"].(string), "Endpoint = "+tc.endpoint+"\n") || original.Cascade != "default.example.org" {
+			t.Fatal(tc.endpoint)
+		}
+	}
+	if _, code := m.profileRequest([]byte(`{"endpoint":"foreign.example.org","port":1}`)); code != "relay_invalid" {
+		t.Fatal("accepted custom endpoint")
+	}
+	body, _ := m.profileRequest(payload)
+	original.Port++
+	if _, code := profileConfig(original, bytes.NewReader(body)); code != "relay_target_changed" {
+		t.Fatal("ignored port change")
+	}
+}
+
+func TestRelayInputValidation(t *testing.T) {
+	for _, host := range []string{"127.0.0.1", "169.254.169.254", "0.0.0.0", "224.1.2.3", "::1", "a.localhost", "host;id", "example.org\nPort=1", "-i", "test.example.org:22"} {
+		if relayHost(host) {
+			t.Errorf("accepted %q", host)
+		}
+	}
+	if !relayHost("10.10.0.1") || !relayHost("relay.example.org") || relayErrorCode(errors.New("sensitive")) != "relay_remote_error" {
+		t.Fatal("address or error filtering")
+	}
+}

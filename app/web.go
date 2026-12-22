@@ -67,6 +67,7 @@ type webServer struct {
 	certClient   *http.Client
 	combinedTLS  bool
 	updates      *updateManager
+	relays       *relayManager
 	sessions     map[string]webSession
 	rates        map[string]rate
 	loginGate    chan struct{}
@@ -88,6 +89,7 @@ func newWebServer(dir string) *webServer {
 	certClient.Timeout = 10 * time.Second
 	return &webServer{
 		authDir: dir, backupDir: dir, restoreDir: dir, eventsClient: events, certClient: certClient, updates: newUpdateManager(dir),
+		relays:   newRelayManager(dir),
 		sessions: map[string]webSession{}, rates: map[string]rate{}, loginGate: make(chan struct{}, 1),
 	}
 }
@@ -151,6 +153,14 @@ func (s *webServer) proxy(client *http.Client) http.HandlerFunc {
 		if e != nil {
 			failure(w, 413, "Слишком большой запрос")
 			return
+		}
+		if r.Pattern == "POST /api/v1/clients/{id}/profile" {
+			var code string
+			data, code = s.relays.profileRequest(data)
+			if code != "" {
+				failure(w, 400, code)
+				return
+			}
 		}
 		req, e := http.NewRequestWithContext(r.Context(), r.Method, "http://local"+r.URL.Path, bytes.NewReader(data))
 		if e != nil {
@@ -228,6 +238,7 @@ func (s *webServer) handler() http.Handler {
 	s.registerAccounts(mux)
 	s.registerUpdates(mux)
 	s.registerCertificate(mux)
+	s.registerRelays(mux)
 	mux.HandleFunc("POST /api/v1/logout", func(w http.ResponseWriter, r *http.Request) {
 		if c, e := r.Cookie(cookieName); e == nil {
 			s.Lock()
