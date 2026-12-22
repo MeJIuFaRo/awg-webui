@@ -33,6 +33,7 @@ jobs:
           docker compose -f docker-compose.yaml -f deploy/docker-compose.build.yaml --env-file config/.env.example config --quiet
           python3 -B tests/check_compose.py
           bash -n deploy/unbound.sh
+          sh -n app/relay_remote.sh
           python3 -B -m unittest discover -s tests -p 'test_*.py'
           bash tests/test_release_publish.sh
       - name: Validate release packaging without publishing

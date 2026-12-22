@@ -2,6 +2,7 @@
 !app/go.mod
 !app/go.sum
 !app/*.go
+!app/relay_remote.sh
 !app/portbind/*.go
 !app/loglevel/*.go
 !app/paneladdr/*.go

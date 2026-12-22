@@ -62,7 +62,7 @@
   function lift(node, on) {
     // The global canvas also draws the speed test. Keep it and any prior
     // notices below credential dialogs, including when a field gains focus.
-    if (on && dialog.querySelector('sakuga-input[type=password]')) on=false;
+    if (on && dialog.querySelector('sakuga-input[type=password],#relay-auth')) on=false;
     if (!node.showPopover) return;
     if (on && !node.hasAttribute('popover')) {
       node.setAttribute('popover','manual');
@@ -89,7 +89,17 @@
     lift(toasts,toasts.childElementCount>0);
     protectQR();
   }
+  // The relay selector loads asynchronously. On phones, expanding the
+  // selector moves the QR below it even when the dialog is already full.
+  const relaySize = new ResizeObserver(() => {
+    if (!dialog.open || !dialog.querySelector('#profile-relay')) return;
+    lift(canvas,true);
+    protectQR();
+  });
   function profile(zoom=false) {
+    relaySize.disconnect();
+    const picker = dialog.querySelector('.profile-relay');
+    if (picker) relaySize.observe(picker);
     protectQR();
     // Never scale, smear or clone the code or the private configuration.
     enter(dialog.querySelector(zoom?'.qr-zoom-bar':'.profile-info .tabs-line'));
@@ -99,6 +109,7 @@
   window.addEventListener('resize',protectQR);
   dialog.addEventListener('close',()=>{
     if (dialog.open) return;
+    relaySize.disconnect();
     lift(canvas,false);
     lift(toasts,false);
     canvas.style.clipPath='';

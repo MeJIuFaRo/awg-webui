@@ -5,7 +5,7 @@ FROM compiler AS app-build
 RUN apk add --no-cache build-base
 COPY app/go.mod app/go.sum ./
 RUN go mod download && go mod verify
-COPY app/*.go ./
+COPY app/*.go app/relay_remote.sh ./
 COPY app/loglevel/*.go ./loglevel/
 COPY app/portbind/*.go ./portbind/
 COPY app/paneladdr/*.go ./paneladdr/

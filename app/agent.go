@@ -357,7 +357,12 @@ func (a *agent) handle(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if strings.HasSuffix(r.URL.Path, "/profile") {
-		respond(w, 200, profile(a.c, a.keys["public"], p))
+		cfg, code := profileConfig(a.c, r.Body)
+		if code != "" {
+			failure(w, 409, code)
+			return
+		}
+		respond(w, 200, profile(cfg, a.keys["public"], p))
 		return
 	}
 	if r.Method == "DELETE" {
@@ -563,6 +568,11 @@ func (a *agent) serveDevice() error {
 	defer metrics.Close()
 	mux := http.NewServeMux()
 	a.registerConfigBackup(mux)
+	mux.HandleFunc("GET /relay-target", func(w http.ResponseWriter, _ *http.Request) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		respond(w, 200, relayTarget{Host: a.c.Host, Port: a.c.Port, Legacy: a.c.Cascade != "" || a.c.CascadePort != 0})
+	})
 	for _, path := range agentRoutes {
 		mux.HandleFunc(path, a.handle)
 	}
