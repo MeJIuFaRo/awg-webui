@@ -13,8 +13,6 @@
 
 **В v0.9.2 работают шесть служб и пять томов Docker.** Для чистой установки достаточно двух файлов.
 
-> **Если у вас 12 или 23 тома**, сначала [перенесите данные через полную резервную копию](docs/operations.md#переход-с-12-на-пять-томов). До переноса не заменяйте Compose и не запускайте `docker compose pull` со старым файлом.
-
 Caddy и панель работают в одном контейнере `web`. В разделе **Настройки → Безопасность панели** администратор может [загрузить свой сертификат](docs/guide.md#сертификат-панели) или оставить автоматическое получение и продление через Let’s Encrypt.
 
 ## Установка
@@ -37,19 +35,27 @@ Caddy и панель работают в одном контейнере `web`.
 
 #### Через Git
 
-На сервере с установленным Git клонируйте репозиторий и создайте `.env` из шаблона.
+Клонируйте основную ветку `main` и создайте `.env` из шаблона.
 
 ```sh
-git clone --branch v0.9.2 --depth 1 https://github.com/MeJIuFaRo/awg-webui.git
-cd awg-webui
-test -e .env || install -m 600 config/.env.example .env
+git clone https://github.com/MeJIuFaRo/awg-webui.git &&
+cd awg-webui &&
+install -m 600 config/.env.example .env
 ```
-
-Новый файл `.env` будет доступен только владельцу. Если файл уже существует, команда оставит его без изменений. Все дальнейшие команды выполняйте из каталога `awg-webui`.
 
 #### Без Git
 
-В пустой каталог скачайте [docker-compose.yaml](https://github.com/MeJIuFaRo/awg-webui/releases/download/v0.9.2/docker-compose.yaml) и [env.example](https://github.com/MeJIuFaRo/awg-webui/releases/download/v0.9.2/env.example). Переименуйте шаблон в `.env` и выполните `chmod 600 .env`. Храните рабочий `.env` на сервере.
+Создайте каталог и скачайте два файла из релиза v0.9.2 с помощью `curl`. Шаблон `env.example` сразу сохранится под именем `.env`.
+
+```sh
+mkdir -m 700 awg-webui &&
+cd awg-webui &&
+curl -fsSL https://github.com/MeJIuFaRo/awg-webui/releases/download/v0.9.2/docker-compose.yaml -o docker-compose.yaml &&
+curl -fsSL https://github.com/MeJIuFaRo/awg-webui/releases/download/v0.9.2/env.example -o .env &&
+chmod 600 .env
+```
+
+Оба способа создают `.env` с доступом только для владельца. Дальнейшие команды выполняйте из каталога `awg-webui`.
 
 #### Выбор версии
 
