@@ -8,6 +8,7 @@
 !deploy/host_port_linux.go
 !deploy/awg_log_linux.go
 !deploy/release.json
+!deploy/unbound.sh
 !docker-compose.yaml
 !scripts/panel_updater.py
 !scripts/updater_service.py

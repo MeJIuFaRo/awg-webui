@@ -11,11 +11,13 @@ from scripts import release
 
 
 BASE = "mejiufaro/awg-webui"
-UNBOUND = "mvance/unbound:1.22.0"
+UNBOUND = f"{BASE}-unbound:latest"
 DIGESTS = {name: "sha256:" + digit * 64
-           for name, digit in zip(("web", "awg", "warp", "updater"), "1234")}
-MANIFEST = {"version": "v0.9.0", "images": DIGESTS}
-PREVIOUS = {"version": "v0.8.1", "images": {**DIGESTS, "edge": "sha256:" + "5" * 64}}
+           for name, digit in zip(("web", "awg", "warp", "updater", "unbound"), "12345")}
+MANIFEST = {"version": "v0.9.3", "images": DIGESTS}
+FOUR_IMAGES = {role: digest for role, digest in DIGESTS.items() if role != "unbound"}
+PREVIOUS = {"version": "v0.9.2", "images": FOUR_IMAGES}
+EDGE_MANIFEST = {"version": "v0.8.1", "images": {**FOUR_IMAGES, "edge": "sha256:" + "6" * 64}}
 BEFORE = "1" * 40
 
 
@@ -38,22 +40,41 @@ def compose():
 
 class ReleaseTest(unittest.TestCase):
     def test_manifest(self):
-        self.assertEqual(release.manifest(json.dumps(MANIFEST)), ("v0.9.0", DIGESTS))
+        self.assertEqual(release.manifest(json.dumps(MANIFEST)), ("v0.9.3", DIGESTS))
         for tag in ("v0.05.0", "v0.5.0-rc.1", "latest", "0.5.0", None):
             with self.subTest(tag=tag), self.assertRaises(ValueError):
                 release.manifest(json.dumps({**MANIFEST, "version": tag}))
         without_updater = {role: digest for role, digest in DIGESTS.items() if role != "updater"}
-        for images in ({}, without_updater, {**DIGESTS, "dns": DIGESTS["web"]}, {**DIGESTS, "web": None},
-                       {**DIGESTS, "updater": "sha256:" + "a" * 63}, {**DIGESTS, "warp": "sha256:" + "g" * 64}):
+        for images in ({}, without_updater, FOUR_IMAGES, {**DIGESTS, "dns": DIGESTS["web"]},
+                       {**DIGESTS, "web": None}, {**DIGESTS, "updater": "sha256:" + "a" * 63},
+                       {**DIGESTS, "warp": "sha256:" + "g" * 64}, {**DIGESTS, "unbound": DIGESTS["web"]}):
             with self.subTest(images=images), self.assertRaises(ValueError):
                 release.manifest(json.dumps({**MANIFEST, "images": images}))
         with self.assertRaises(ValueError):
             release.manifest('{"version":"v0.1.0",' + json.dumps(MANIFEST)[1:])
 
     def test_old_edge_manifest_cannot_be_packaged_as_a_combined_release(self):
-        for version in ("v0.8.1", "v0.9.0"):
+        for version in ("v0.8.1", "v0.9.2", "v0.9.3"):
             with self.subTest(version=version), self.assertRaises(ValueError):
-                release.manifest(json.dumps({**PREVIOUS, "version": version}))
+                release.manifest(json.dumps({**EDGE_MANIFEST, "version": version}), allow_previous=True)
+
+    def test_four_images_only_allowed_for_the_previous_release(self):
+        self.assertEqual(release.manifest(json.dumps(PREVIOUS), allow_previous=True), ("v0.9.2", FOUR_IMAGES))
+        with self.assertRaises(ValueError):
+            release.manifest(json.dumps(PREVIOUS))
+        with self.assertRaises(ValueError):
+            release.manifest(json.dumps({**PREVIOUS, "version": "v0.9.3"}), allow_previous=True)
+
+    @patch("scripts.release.Path.read_bytes", return_value=json.dumps(PREVIOUS).encode())
+    @patch("scripts.release.subprocess.check_output")
+    def test_four_image_release_cannot_become_a_candidate(self, git, read):
+        git.side_effect = [b"deploy/release.json\n", json.dumps(PREVIOUS)]
+        with patch("builtins.print") as output:
+            release.main(["--before", BEFORE])
+        output.assert_called_once_with("tag=")
+        git.side_effect = [b"deploy/release.json\n", json.dumps(EDGE_MANIFEST)]
+        with self.assertRaisesRegex(ValueError, "Expected images .*unbound"):
+            release.main(["--before", BEFORE])
 
     @patch("scripts.release.read_services", return_value=stack())
     def test_release_preserves_latest_and_runtime_substitutions(self, read):
@@ -68,13 +89,13 @@ class ReleaseTest(unittest.TestCase):
         changed = compose().replace(b"-updater:latest", b"-updater:${UPDATER_TAG:-latest}")
         with self.assertRaisesRegex(ValueError, "Unexpected number of .*updater:latest"):
             release.release_compose(changed)
-        changed = compose().replace(UNBOUND.encode(), b"mvance/unbound:${UNBOUND_TAG:-1.22.0}")
-        with self.assertRaisesRegex(ValueError, "Expected mvance/unbound:1.22.0"):
+        changed = compose().replace(UNBOUND.encode(), f"{BASE}-unbound:${{UNBOUND_TAG:-latest}}".encode())
+        with self.assertRaisesRegex(ValueError, "Unexpected number of .*unbound:latest"):
             release.release_compose(changed)
 
     @patch("scripts.release.read_services")
-    def test_check_latest_services_and_tagged_unbound(self, read):
-        for bad in (UNBOUND + "@" + DIGESTS["web"], "mvance/unbound:latest",
+    def test_check_latest_services_including_unbound(self, read):
+        for bad in (UNBOUND + "@" + DIGESTS["unbound"], "mvance/unbound:1.22.0",
                     "mvance/unbound", "other/unbound:1.22.0"):
             with self.subTest(unbound=bad), self.assertRaises(ValueError):
                 read.return_value = stack()
@@ -89,7 +110,7 @@ class ReleaseTest(unittest.TestCase):
         read.return_value["warp"]["image"] = BASE + ":latest"
         with self.assertRaises(ValueError):
             release.release_compose(compose())
-        for missing in ("events", "warp", "updater"):
+        for missing in ("events", "warp", "updater", "unbound"):
             read.return_value = stack()
             del read.return_value[missing]
             with self.subTest(missing=missing), self.assertRaises(ValueError):
@@ -119,9 +140,11 @@ class ReleaseTest(unittest.TestCase):
                 git.assert_called_with(["git", "show", BEFORE + ":deploy/release.json"])
 
     @patch("scripts.release.subprocess.check_output")
-    def test_candidate_from_five_image_release(self, git):
-        git.side_effect = [b"deploy/release.json\n", json.dumps(PREVIOUS)]
-        self.assertEqual(release.candidate(BEFORE, "v0.9.0"), "v0.9.0")
+    def test_candidate_from_previous_image_layouts(self, git):
+        for previous in (EDGE_MANIFEST, PREVIOUS):
+            with self.subTest(previous=previous):
+                git.side_effect = [b"deploy/release.json\n", json.dumps(previous)]
+                self.assertEqual(release.candidate(BEFORE, "v0.9.3"), "v0.9.3")
 
     @patch("scripts.release.subprocess.check_output")
     def test_invalid_history_never_falls_back_to_compose(self, git):

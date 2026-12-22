@@ -3,6 +3,14 @@ x-runtime: &runtime
   restart: unless-stopped
   security_opt: [no-new-privileges:true]
 
+x-restricted: &restricted
+  <<: *runtime
+  cap_drop: [ALL]
+  read_only: true
+
+x-health: &health {interval: 15s, start_period: 12s, start_interval: 2s, timeout: 5s}
+x-read: &read {type: volume, read_only: true}
+
 # Docker sends each service's output to a loopback-only collector. Disable
 # the unfiltered local cache so only the selected levels reach persistent storage.
 x-log-options: &log-options
@@ -14,63 +22,23 @@ x-log-options: &log-options
 
 # Only events writes the logging policy. Readers must not initialize its volume.
 x-log-mount: &log-mount
-  type: volume
+  <<: *read
   source: events_data
   target: /run/awg-logging
-  read_only: true
   volume: {subpath: logging, nocopy: true}
-
-x-awg-config: &awg-config
-  AWG_PORT: "${AWG_PORT:-}"
-  AWG_SUBNET: "${AWG_SUBNET:-10.8.1.0/24}"
-  AWG_MTU: "${AWG_MTU:-1280}"
-  AWG_DNS: "${AWG_DNS:-172.29.172.254}"
-  AWG_ALLOWED_IPS: "${AWG_ALLOWED_IPS:-0.0.0.0/0,::/0}"
-  AWG_PERSISTENT_KEEPALIVE: "${AWG_PERSISTENT_KEEPALIVE:-25-35}"
-  AWG_CASCADE_ENDPOINT: "${AWG_CASCADE_ENDPOINT:-}"
-  AWG_CASCADE_PORT: "${AWG_CASCADE_PORT:-}"
-  AWG_JC: "${AWG_JC:-}"
-  AWG_JMIN: "${AWG_JMIN:-10}"
-  AWG_JMAX: "${AWG_JMAX:-50}"
-  AWG_S1: "${AWG_S1:-12}"
-  AWG_S2: "${AWG_S2:-12}"
-  AWG_S3: "${AWG_S3:-12}"
-  AWG_S4: "${AWG_S4:-12}"
-  AWG_H1: "${AWG_H1:-1}"
-  AWG_H2: "${AWG_H2:-2}"
-  AWG_H3: "${AWG_H3:-3}"
-  AWG_H4: "${AWG_H4:-4}"
-  AWG_I1: "${AWG_I1:-}"
-  AWG_I2: "${AWG_I2:-}"
-  AWG_I3: "${AWG_I3:-}"
-  AWG_I4: "${AWG_I4:-}"
-  AWG_I5: "${AWG_I5:-}"
-  AWG_HEADER_PROTECTION: "${AWG_HEADER_PROTECTION:-on}"
-  AWG_CONTENT_PADDING_ADDITION: "${AWG_CONTENT_PADDING_ADDITION:-}"
-  AWG_REKEY_AFTER_TIME: "${AWG_REKEY_AFTER_TIME:-100-120}"
-  AWG_REKEY_TIMEOUT: "${AWG_REKEY_TIMEOUT:-3-7}"
-  AWG_REJECT_AFTER_TIME: "${AWG_REJECT_AFTER_TIME:-150-180}"
-  AWG_KEEPALIVE_TIMEOUT: "${AWG_KEEPALIVE_TIMEOUT:-5-15}"
-  AWG_MAX_HANDSHAKE_ATTEMPTS: "${AWG_MAX_HANDSHAKE_ATTEMPTS:-15-20}"
-  AWG_RANDOM_TRAILERS: "${AWG_RANDOM_TRAILERS:-on}"
-  AWG_DISABLE_COOKIES: "${AWG_DISABLE_COOKIES:-on}"
 
 services:
   events:
-    <<: *runtime
+    <<: *restricted
     image: mejiufaro/awg-webui:latest
-    logging:
-      driver: syslog
-      options: {<<: *log-options, tag: awg-ui-events}
+    logging: {driver: syslog, options: {<<: *log-options, tag: awg-ui-events}}
     command: ["events"]
     # One host-facing service for loopback syslog, LAN discovery and UDP handoff.
     # No tunnel, VPN secrets, credentials or Docker socket are mounted here.
     network_mode: host
     user: "0:0"
-    cap_drop: [ALL]
     # The launcher switches to UID 10001, retaining only permission to bind low ports.
     cap_add: [SETUID, SETGID, NET_BIND_SERVICE]
-    read_only: true
     environment:
       TZ: "${TZ:-Europe/Moscow}"
       EVENTS_PORT: "${EVENTS_PORT:-15514}"
@@ -80,16 +48,8 @@ services:
     volumes:
       - events_data:/vol/events_data
       # The owners seed these directories at container creation, before events starts.
-      - type: volume
-        source: awg_data
-        target: /run/metrics
-        read_only: true
-        volume: {subpath: metrics, nocopy: true}
-      - type: volume
-        source: web_data
-        target: /vol/web_data/restore
-        read_only: true
-        volume: {subpath: restore, nocopy: true}
+      - {<<: *read, source: awg_data, target: /run/metrics, volume: {subpath: metrics, nocopy: true}}
+      - {<<: *read, source: web_data, target: /vol/web_data/restore, volume: {subpath: restore, nocopy: true}}
     healthcheck:
       test: ["CMD", "/app", "check-events"]
       interval: 10s
@@ -99,81 +59,11 @@ services:
 
   unbound:
     <<: *runtime
-    image: mvance/unbound:1.22.0
-    logging:
-      driver: syslog
-      options: {<<: *log-options, tag: awg-ui-unbound}
+    image: mejiufaro/awg-webui-unbound:latest
+    logging: {driver: syslog, options: {<<: *log-options, tag: awg-ui-unbound}}
     depends_on:
       events: {condition: service_healthy}
     container_name: amnezia-dns
-    # Retain upstream setup and PID 1. Restrict control to the private Unix
-    # socket inside the chroot. Never send raw DNS trace lines to Docker.
-    command:
-      - /bin/bash
-      - -ec
-      - |
-        conf=/opt/unbound/etc/unbound/unbound.conf
-        sock=/opt/unbound/etc/unbound/var/awg-log.sock
-        ctl=/opt/unbound/sbin/unbound-control
-        policy=/run/awg-logging/levels.json
-        grep -q '^exec /opt/unbound/sbin/unbound -d -c ' /unbound.sh
-        sed 's|^exec /opt/unbound/sbin/unbound -d -c .*|exit 0|' /unbound.sh | /bin/bash
-        sed -i '/^    control-enable: no/c\    control-enable: yes\n    control-use-cert: no\n    control-interface: /opt/unbound/etc/unbound/var/awg-log.sock' "$$conf"
-        grep -q "^    control-interface: $$sock" "$$conf"
-        /opt/unbound/sbin/unbound-checkconf "$$conf" >/dev/null
-        read_levels() {
-          levels='"WARNING","ERROR"'
-          if [[ -r "$$policy" ]]; then levels=$$(<"$$policy"); fi
-        }
-        watch_levels() {
-          local active=-1 next=0 n
-          while sleep 1; do
-            [[ -S "$$sock" ]] || continue
-            read_levels
-            n=0
-            if [[ "$$levels" == *'"DEBUG"'* ]]; then n=2
-            elif [[ "$$levels" == *'"INFO"'* ]]; then n=1; fi
-            if [[ "$$n" != "$$active" ]]; then
-              if ! timeout 3 "$$ctl" -q -c "$$conf" verbosity "$$n" 2>/dev/null; then
-                if [[ "$$active" != -2 ]]; then echo "ERROR Unbound verbosity update failed" >&2; fi
-                active=-2
-                continue
-              fi
-              active=$$n
-              next=0
-              if [[ "$$levels" == *'"INFO"'* ]]; then echo "INFO Unbound verbosity=$$n" >&2; fi
-            fi
-            if (( n == 2 && SECONDS >= next )); then
-              next=$$((SECONDS+30))
-              timeout 3 "$$ctl" -c "$$conf" stats_noreset 2>/dev/null | awk -F= '
-                /^total[.]num[.](queries|cachehits|cachemiss|recursivereplies)=/ && $$2 ~ /^[0-9]+$$/ { a[$$1]=$$2 }
-                END { if ("total.num.queries" in a)
-                  printf "DEBUG Unbound queries=%d hits=%d misses=%d replies=%d\n", a["total.num.queries"], a["total.num.cachehits"], a["total.num.cachemiss"], a["total.num.recursivereplies"]
-                }' >&2
-            fi
-          done
-        }
-        watch_levels &
-        exec /opt/unbound/sbin/unbound -dd -c "$$conf" 2> >(
-          while IFS= read -r line; do
-            case "$$line" in
-              *" fatal error: "*|*" error: "*) level=ERROR ;;
-              *" warning: "*) level=WARNING ;;
-              *) continue ;;
-            esac
-            read_levels
-            if [[ "$$levels" == *"$$level"* ]]; then
-              case "$$line" in
-                *"bind "*) cause="socket bind" ;;
-                *"certificate"*|*"ssl"*|*"TLS"*) cause=TLS ;;
-                *"permission denied"*|*"Permission denied"*) cause=permissions ;;
-                *"trust anchor"*) cause=DNSSEC ;;
-                *) cause=resolver ;;
-              esac
-              echo "$$level Unbound: $$cause" >&2
-            fi
-          done
-        )
     volumes:
       - *log-mount
     networks:
@@ -183,9 +73,7 @@ services:
   warp:
     <<: *runtime
     image: mejiufaro/awg-webui-warp:latest
-    logging:
-      driver: syslog
-      options: {<<: *log-options, tag: awg-ui-warp}
+    logging: {driver: syslog, options: {<<: *log-options, tag: awg-ui-warp}}
     depends_on:
       events: {condition: service_healthy}
     networks: [vpn]
@@ -201,56 +89,74 @@ services:
       - warp_data:/vol/warp_data
     tmpfs: [/run/cloudflare-warp, /var/log/cloudflare-warp]
     healthcheck:
+      <<: *health
       test: ["CMD", "python3", "-I", "-B", "/opt/awg-warp/gateway.py", "check"]
-      interval: 15s
-      start_period: 12s
-      start_interval: 2s
-      timeout: 5s
 
   awg:
-    <<: *runtime
+    <<: *restricted
     image: mejiufaro/awg-webui-awg:latest
-    logging:
-      driver: syslog
-      options: {<<: *log-options, tag: awg-ui-awg}
+    logging: {driver: syslog, options: {<<: *log-options, tag: awg-ui-awg}}
     container_name: amnezia-awg2
     depends_on:
       events: {condition: service_healthy}
       unbound: {condition: service_started}
       warp: {condition: service_started}
-    cap_drop: [ALL]
     # SETUID/SETGID let the agent launch the DNS filter without its own capabilities.
     cap_add: [NET_ADMIN, NET_RAW, CHOWN, DAC_OVERRIDE, SETUID, SETGID]
     devices: ["/dev/net/tun:/dev/net/tun"]
     sysctls:
       net.ipv4.ip_forward: "1"
       net.ipv4.conf.all.src_valid_mark: "1"
+    # Advanced protocol parameters are optional overrides in .env.
     environment:
-      <<: *awg-config
       SERVER_HOST: "${SERVER_HOST:-}"
       ACME_EMAIL: "${ACME_EMAIL:-}"
       ACME_STAGING: "${ACME_STAGING:-false}"
       AWG_PORT_SOCKET: /run/awg-port/bind.sock
+      AWG_PORT: "${AWG_PORT:-}"
+      AWG_SUBNET: "${AWG_SUBNET:-10.8.1.0/24}"
+      AWG_MTU: "${AWG_MTU:-1280}"
+      AWG_DNS: "${AWG_DNS:-172.29.172.254}"
+      AWG_ALLOWED_IPS: "${AWG_ALLOWED_IPS:-0.0.0.0/0,::/0}"
+      AWG_PERSISTENT_KEEPALIVE: "${AWG_PERSISTENT_KEEPALIVE:-25-35}"
+      AWG_CASCADE_ENDPOINT: "${AWG_CASCADE_ENDPOINT:-}"
+      AWG_CASCADE_PORT: "${AWG_CASCADE_PORT:-}"
+      AWG_JC: "${AWG_JC:-}"
+      AWG_JMIN: "${AWG_JMIN:-10}"
+      AWG_JMAX: "${AWG_JMAX:-50}"
+      AWG_S1: "${AWG_S1:-12}"
+      AWG_S2: "${AWG_S2:-12}"
+      AWG_S3: "${AWG_S3:-12}"
+      AWG_S4: "${AWG_S4:-12}"
+      AWG_H1: "${AWG_H1:-1}"
+      AWG_H2: "${AWG_H2:-2}"
+      AWG_H3: "${AWG_H3:-3}"
+      AWG_H4: "${AWG_H4:-4}"
+      AWG_I1: "${AWG_I1:-}"
+      AWG_I2: "${AWG_I2:-}"
+      AWG_I3: "${AWG_I3:-}"
+      AWG_I4: "${AWG_I4:-}"
+      AWG_I5: "${AWG_I5:-}"
+      AWG_HEADER_PROTECTION: "${AWG_HEADER_PROTECTION:-on}"
+      AWG_CONTENT_PADDING_ADDITION: "${AWG_CONTENT_PADDING_ADDITION:-}"
+      AWG_REKEY_AFTER_TIME: "${AWG_REKEY_AFTER_TIME:-100-120}"
+      AWG_REKEY_TIMEOUT: "${AWG_REKEY_TIMEOUT:-3-7}"
+      AWG_REJECT_AFTER_TIME: "${AWG_REJECT_AFTER_TIME:-150-180}"
+      AWG_KEEPALIVE_TIMEOUT: "${AWG_KEEPALIVE_TIMEOUT:-5-15}"
+      AWG_MAX_HANDSHAKE_ATTEMPTS: "${AWG_MAX_HANDSHAKE_ATTEMPTS:-15-20}"
+      AWG_RANDOM_TRAILERS: "${AWG_RANDOM_TRAILERS:-on}"
+      AWG_DISABLE_COOKIES: "${AWG_DISABLE_COOKIES:-on}"
       TZ: "${TZ:-Europe/Moscow}"
       DNS_FILTER_ENABLED: "${DNS_FILTER_ENABLED:-false}"
       DNS_AUTO_UPDATE: "${DNS_AUTO_UPDATE:-true}"
       DNS_UPDATE_TIME: "${DNS_UPDATE_TIME:-04:30}"
     networks: [vpn]
-    read_only: true
     tmpfs: [/tmp, /run]
     volumes:
       - awg_data:/vol/awg_data
       - *log-mount
-      - type: volume
-        source: events_data
-        target: /run/awg-port
-        read_only: true
-        volume: {subpath: port-run, nocopy: true}
-      - type: volume
-        source: warp_data
-        target: /run/warp
-        read_only: true
-        volume: {subpath: warp-control, nocopy: true}
+      - {<<: *read, source: events_data, target: /run/awg-port, volume: {subpath: port-run, nocopy: true}}
+      - {<<: *read, source: warp_data, target: /run/warp, volume: {subpath: warp-control, nocopy: true}}
     healthcheck:
       test: ["CMD", "/app", "check-agent"]
       start_period: 40s
@@ -260,17 +166,13 @@ services:
       retries: 4
 
   updater:
-    <<: *runtime
+    <<: *restricted
     image: mejiufaro/awg-webui-updater:latest
-    logging:
-      driver: syslog
-      options: {<<: *log-options, tag: awg-ui-updater}
+    logging: {driver: syslog, options: {<<: *log-options, tag: awg-ui-updater}}
     # Local control only. The worker performs the network checks and holds
     # the transaction lock across replacement of this service.
     network_mode: none
     user: "0:10001"
-    cap_drop: [ALL]
-    read_only: true
     environment:
       AWG_COMPOSE_PROJECT: "${COMPOSE_PROJECT_NAME:-awg-webui}"
     volumes:
@@ -280,14 +182,11 @@ services:
       - *log-mount
     tmpfs: [/tmp]
     healthcheck:
+      <<: *health
       test: ["CMD", "python3", "-I", "-B", "/app/updater_service.py", "check"]
-      interval: 15s
-      start_period: 12s
-      start_interval: 2s
-      timeout: 5s
 
   web:
-    <<: *runtime
+    <<: *restricted
     image: mejiufaro/awg-webui:latest
     labels:
       org.awg-webui.endpoint: "${SERVER_HOST:-auto}"
@@ -296,9 +195,7 @@ services:
     # One supervisor for Caddy and the unprivileged loopback panel.
     user: "0:10001"
     command: ["panel"]
-    logging:
-      driver: syslog
-      options: {<<: *log-options, tag: awg-ui-web}
+    logging: {driver: syslog, options: {<<: *log-options, tag: awg-ui-web}}
     depends_on:
       events: {condition: service_healthy}
       awg: {condition: service_healthy}
@@ -315,46 +212,23 @@ services:
       WEB_PASSWORD: "${WEB_PASSWORD:-}"
       GOMEMLIMIT: 72MiB
       GOGC: "60"
-    read_only: true
-    cap_drop: [ALL]
     cap_add: [SETUID, SETGID, KILL, NET_BIND_SERVICE, DAC_READ_SEARCH]
     tmpfs: [/tmp, /run/awg-tls]
     volumes:
       - web_data:/vol/web_data
       - <<: *log-mount
         target: /vol/events_data/logging
-      - type: volume
-        source: awg_data
-        target: /vol/awg_control/agentrun
-        read_only: true
-        volume: {subpath: agentrun, nocopy: true}
-      - type: volume
-        source: awg_data
-        target: /vol/awg_control/dnsrun
-        read_only: true
-        volume: {subpath: dnsrun, nocopy: true}
-      - type: volume
-        source: awg_data
-        target: /vol/awg_control/proxy
-        read_only: true
-        volume: {subpath: proxy, nocopy: true}
-      - type: volume
-        source: events_data
-        target: /vol/events_data/eventrun
-        read_only: true
-        volume: {subpath: eventrun, nocopy: true}
-      - type: volume
-        source: events_data
-        target: /vol/events_data/panel_addresses
-        read_only: true
-        volume: {subpath: panel_addresses, nocopy: true}
+      - {<<: *read, source: awg_data, target: /vol/awg_control/agentrun, volume: {subpath: agentrun, nocopy: true}}
+      - {<<: *read, source: awg_data, target: /vol/awg_control/dnsrun, volume: {subpath: dnsrun, nocopy: true}}
+      - {<<: *read, source: awg_data, target: /vol/awg_control/proxy, volume: {subpath: proxy, nocopy: true}}
+      - {<<: *read, source: events_data, target: /vol/events_data/eventrun, volume: {subpath: eventrun, nocopy: true}}
+      - {<<: *read, source: events_data, target: /vol/events_data/panel_addresses, volume: {subpath: panel_addresses, nocopy: true}}
       - updater_data:/run/awg-webui-update:ro
     healthcheck:
+      <<: *health
       test: ["CMD", "/usr/local/bin/awg-edge", "check"]
-      interval: 15s
       start_period: 40s
       start_interval: 4s
-      timeout: 5s
 
 networks:
   admin: {}

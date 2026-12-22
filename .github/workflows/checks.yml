@@ -32,12 +32,13 @@ jobs:
           docker compose --env-file config/.env.example config --quiet
           docker compose -f docker-compose.yaml -f deploy/docker-compose.build.yaml --env-file config/.env.example config --quiet
           python3 -B tests/check_compose.py
+          bash -n deploy/unbound.sh
           python3 -B -m unittest discover -s tests -p 'test_*.py'
           bash tests/test_release_publish.sh
       - name: Validate release packaging without publishing
         if: github.event_name == 'pull_request'
         run: |
-          python3 -B scripts/release.py --output "$RUNNER_TEMP/preview"
+          python3 -B scripts/release.py --preview "$RUNNER_TEMP/preview"
           python3 -B scripts/release.py --compose | cmp - "$RUNNER_TEMP/preview/docker-compose.yaml"
           cd "$RUNNER_TEMP/preview"
           sha256sum --check SHA256SUMS

@@ -5,7 +5,7 @@ unset GH_TOKEN GITHUB_TOKEN
 export GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_REPOSITORY=example/awg-webui
 GITHUB_SHA=$(git rev-parse HEAD)
 GIT_DIR=$(git rev-parse --absolute-git-dir)
-TAG=v0.9.0
+TAG=v0.9.3
 RUNNER_TEMP=$(mktemp -d)
 export GITHUB_SHA GIT_DIR TAG RUNNER_TEMP
 trap 'rm -rf -- "$RUNNER_TEMP"' EXIT
@@ -21,17 +21,20 @@ cp docker-compose.yaml "$fixture/"
 cd "$fixture"
 
 write_manifest() {
-  python3 -B - "$TAG" "$1" <<'PY'
+  python3 -B - "${2:-$TAG}" "$1" <<'PY'
 import json
 from pathlib import Path
 import sys
 
 tag, fixture = sys.argv[1:]
-images = {role: "sha256:" + digit * 64 for role, digit in zip(("web", "awg", "warp", "updater"), "1234")}
+images = {role: "sha256:" + digit * 64
+          for role, digit in zip(("web", "awg", "warp", "updater", "unbound"), "12345")}
 if fixture == "missing":
-    del images["updater"]
+    del images["unbound"]
 elif fixture == "extra":
-    images["edge"] = "sha256:" + "5" * 64
+    images["edge"] = "sha256:" + "6" * 64
+elif fixture == "bad-digest":
+    images["unbound"] = "sha256:" + "g" * 64
 Path("deploy/release.json").write_text(json.dumps({"version": tag, "images": images}))
 PY
 }
@@ -76,14 +79,18 @@ if TEST_REF=wrong bash "$publish"; then exit 1; fi
 if TEST_RELEASE=draft bash "$publish"; then exit 1; fi
 if GITHUB_EVENT_NAME=pull_request bash "$publish"; then exit 1; fi
 if GITHUB_REF=refs/heads/feature bash "$publish"; then exit 1; fi
-for invalid in missing extra; do
+for invalid in missing extra bad-digest; do
   write_manifest "$invalid"
   if bash "$publish"; then exit 1; fi
   test ! -e "$call"
 done
+write_manifest missing v0.9.2
+[[ "$(python3 -B scripts/release.py)" == tag=v0.9.2 ]]
+if TAG=v0.9.2 bash "$publish"; then exit 1; fi
+test ! -e "$call"
 write_manifest valid
 # Recomputing checksums must not allow replacing latest with a versioned image.
-sed "s|mejiufaro/awg-webui:latest|mejiufaro/awg-webui:$TAG|" docker-compose.yaml > "$out/docker-compose.yaml"
+sed "s|mejiufaro/awg-webui-unbound:latest|mejiufaro/awg-webui-unbound:$TAG|" docker-compose.yaml > "$out/docker-compose.yaml"
 (cd "$out" && sha256sum docker-compose.yaml env.example "sources-$TAG.tar.gz" > SHA256SUMS)
 if bash "$publish"; then exit 1; fi
 test ! -e "$call"
