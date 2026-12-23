@@ -177,9 +177,9 @@ func (o *relaySSHOutput) Write(p []byte) (int, error) {
 }
 
 var (
-	relaySSHStatus = regexp.MustCompile(`^[A-Za-z_]{1,64}\r?\n?$`)
+	relaySSHStatus = regexp.MustCompile(`^([A-Za-z_]{1,64}|(in)?active:[34][0-9]{4})\r?\n?$`)
 	// The caller validates the values. Keep shell syntax out at the exec boundary too.
-	relaySSHArgs = regexp.MustCompile(`^(apply|check|remove) [0-9a-f]{32} [0-9]{1,5} ([0-9]{1,3}\.){3}[0-9]{1,3} [0-9]{1,5}$`)
+	relaySSHArgs = regexp.MustCompile(`^(apply|check|remove) [0-9a-f]{32} (auto|[0-9]{1,5}) ([0-9]{1,3}\.){3}[0-9]{1,3} [0-9]{1,5}( [0-9]{1,5}(,[0-9]{1,5}){0,30})?$`)
 )
 
 func runRelaySSH(ctx context.Context, address, username, fingerprint string, creds relayCredentials, args string, script []byte) (string, error) {

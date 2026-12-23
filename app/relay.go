@@ -38,8 +38,13 @@ func (e relayEntry) valid() bool {
 	return relayID.MatchString(e.ID) && strings.TrimSpace(e.Name) != "" &&
 		utf8.RuneCountInString(e.Name) <= 64 && strings.IndexFunc(e.Name, unicode.IsControl) < 0 &&
 		relayHost(e.SSHHost) && validRelayPort(e.SSHPort) && relayLogin.MatchString(e.Username) &&
-		validRelayFingerprint(e.Fingerprint) && relayHost(e.Endpoint) && validRelayPort(e.Port) &&
+		validRelayFingerprint(e.Fingerprint) && relayHost(e.Endpoint) &&
+		(validRelayPort(e.Port) || (e.Port == 0 && e.State == "pending")) &&
 		relayIPv4(e.TargetIP) && validStoredVPNPort(e.TargetPort) && (e.State == "pending" || e.State == "active")
+}
+
+func (e relayEntry) sharesAddress(other relayEntry) bool {
+	return e.SSHHost == other.SSHHost || e.Endpoint == other.Endpoint || e.Fingerprint == other.Fingerprint
 }
 
 type relayTarget struct {
@@ -74,7 +79,7 @@ type relayManager struct {
 	mu      sync.Mutex
 	target  func(context.Context) (relayTarget, error)
 	probe   func(context.Context, string, int) (string, string)
-	execute func(context.Context, string, relayEntry, relayCredentials) (string, string)
+	execute func(context.Context, string, relayEntry, relayCredentials, []int) (relayReply, string)
 }
 
 func newRelayManager(dir string) *relayManager {
