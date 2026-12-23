@@ -40,25 +40,35 @@ func validRelayFingerprint(value string) bool {
 	return ok && err == nil && len(sum) == 32 && len(raw) == 43
 }
 
-// Resolve once per connection and pass the checked numeric address to SSH.
-// Explicit private IPv4 addresses are supported for relays inside a LAN.
+type relayLookup func(context.Context, string, string) ([]netip.Addr, error)
+
+// Only pass checked IPv4 addresses to SSH or the forwarding script. Reject an
+// entire answer if it includes a disallowed address, regardless of record order.
+func lookupRelayIPv4(ctx context.Context, host string, lookup relayLookup) (string, bool) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	ips, err := lookup(ctx, "ip4", host+".")
+	if err != nil || len(ips) == 0 {
+		return "", false
+	}
+	for _, ip := range ips {
+		if !relayIPv4(ip.Unmap().String()) {
+			return "", false
+		}
+	}
+	return ips[0].Unmap().String(), true
+}
+
 func relayAddress(ctx context.Context, host string, port int) (string, string) {
 	if !relayHost(host) || !validRelayPort(port) {
 		return "", "relay_invalid"
 	}
 	if !relayIPv4(host) {
-		deadline, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		ips, err := net.DefaultResolver.LookupNetIP(deadline, "ip4", host+".")
-		if err != nil || len(ips) == 0 {
+		ip, ok := lookupRelayIPv4(ctx, host, net.DefaultResolver.LookupNetIP)
+		if !ok {
 			return "", "relay_ssh_unreachable"
 		}
-		for _, ip := range ips {
-			if !relayIPv4(ip.Unmap().String()) {
-				return "", "relay_invalid"
-			}
-		}
-		host = ips[0].Unmap().String()
+		host = ip
 	}
 	return net.JoinHostPort(host, strconv.Itoa(port)), ""
 }

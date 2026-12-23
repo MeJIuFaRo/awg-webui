@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -55,6 +56,20 @@ func TestRelayHTTP(t *testing.T) {
 	const root = "/api/v1/relays"
 	anon.call(t, "GET", root, nil, 401)
 	admin, _ := anon.login(t, "admin", accountHTTPLegacyPassword, administrator)
+	for _, host := range []string{"vpn.example.org", "8.8.8.8", input.TargetIP} {
+		target.Host = host
+		var defaults struct {
+			Relays     []relayEntry
+			TargetHost string
+			TargetIP   string
+			TargetPort int
+		}
+		decodeAccountHTTPResponse(t, admin.call(t, "GET", root, nil, 200), &defaults)
+		if defaults.TargetHost != host || defaults.TargetPort != input.TargetPort || len(defaults.Relays) != 0 ||
+			(relayIPv4(host) && defaults.TargetIP != host) || (!relayIPv4(host) && defaults.TargetIP != "") {
+			t.Fatalf("unexpected defaults for %q: %+v", host, defaults)
+		}
+	}
 	admin.create(t, "reader", "moderator-password", moderator)
 	reader, _ := anon.login(t, "reader", "moderator-password", moderator)
 	reader.call(t, "GET", root, nil, 403)
@@ -106,6 +121,87 @@ func TestRelayHTTP(t *testing.T) {
 	admin.call(t, "POST", path+"/remove", input.relayAccess, 200)
 	if list, err := m.load(); err != nil || len(list) != 0 || strings.Join(calls, ",") != "apply,check,remove" {
 		t.Fatal("unexpected SSH operations")
+	}
+}
+
+func TestRelayDestinationName(t *testing.T) {
+	m := newRelayManager(t.TempDir())
+	input := testRelayInput()
+	const domain = "vpn.example.org"
+	m.target = func(context.Context) (relayTarget, error) {
+		return relayTarget{Host: "configured.example.org", Port: input.TargetPort}, nil
+	}
+	lookups, commands := 0, 0
+	m.lookup = func(ctx context.Context, network, name string) ([]netip.Addr, error) {
+		lookups++
+		if _, ok := ctx.Deadline(); !ok || network != "ip4" || name != domain+"." {
+			t.Fatal("expected a bounded absolute IPv4 lookup")
+		}
+		return []netip.Addr{netip.MustParseAddr("10.10.1.2"), netip.MustParseAddr("10.10.1.3")}, nil
+	}
+	m.execute = func(_ context.Context, action string, e relayEntry, _ relayCredentials, _ []int) (relayReply, string) {
+		commands++
+		if e.TargetIP != "10.10.1.2" || e.TargetHost != domain || !e.valid() {
+			t.Fatalf("wrong destination: %s %s", e.TargetIP, e.TargetHost)
+		}
+		if action == "remove" {
+			return relayReply{state: "removed"}, ""
+		}
+		return relayReply{state: "active"}, ""
+	}
+	input.TargetIP = " VPN.Example.ORG. "
+	out, code := m.change(t.Context(), "create", "", input, input.relayAccess)
+	if code != "" {
+		t.Fatal(code)
+	}
+	item := out["relay"].(relayEntry)
+	for _, action := range []string{"check", "apply", "remove"} {
+		if _, code := m.change(t.Context(), action, item.ID, relayCreate{}, input.relayAccess); code != "" {
+			t.Fatal(action, code)
+		}
+	}
+	if lookups != 1 || commands != 4 {
+		t.Fatalf("lookups %d, commands %d", lookups, commands)
+	}
+}
+
+func TestRelayRejectsInvalidDestinationBeforeSSH(t *testing.T) {
+	m := newRelayManager(t.TempDir())
+	input := testRelayInput()
+	m.target = func(context.Context) (relayTarget, error) { return relayTarget{Port: input.TargetPort}, nil }
+	m.execute = func(context.Context, string, relayEntry, relayCredentials, []int) (relayReply, string) {
+		t.Fatal("unexpected SSH call")
+		return relayReply{}, ""
+	}
+	m.lookup = func(_ context.Context, _, name string) ([]netip.Addr, error) {
+		switch name {
+		case "missing.example.":
+			return nil, errors.New("no DNS response")
+		case "empty.example.":
+			return nil, nil
+		case "unsafe.example.":
+			return []netip.Addr{netip.MustParseAddr("10.0.0.5"), netip.MustParseAddr("169.254.169.254")}, nil
+		case "ipv6.example.":
+			return []netip.Addr{netip.IPv6Loopback()}, nil
+		default:
+			t.Fatal("unexpected DNS lookup", name)
+			return nil, nil
+		}
+	}
+	for _, host := range []string{"https://vpn.example", "vpn.example:51820", "a.localhost", "127.0.0.1", "169.254.169.254", "vpn.example;id", ""} {
+		input.TargetIP = host
+		if _, code := m.change(t.Context(), "create", "", input, input.relayAccess); code != "relay_invalid" {
+			t.Fatalf("%q: %s", host, code)
+		}
+	}
+	for _, host := range []string{"missing.example", "empty.example", "unsafe.example", "ipv6.example"} {
+		input.TargetIP = host
+		if _, code := m.change(t.Context(), "create", "", input, input.relayAccess); code != "relay_target_dns" {
+			t.Fatalf("%q: %s", host, code)
+		}
+	}
+	if entries, err := m.load(); err != nil || len(entries) != 0 {
+		t.Fatal("invalid destination left an entry")
 	}
 }
 

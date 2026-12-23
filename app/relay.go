@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -29,6 +30,7 @@ type relayEntry struct {
 	Fingerprint string `json:"fingerprint"`
 	Endpoint    string `json:"endpoint"`
 	Port        int    `json:"port"`
+	TargetHost  string `json:"targetHost,omitempty"`
 	TargetIP    string `json:"targetIP"`
 	TargetPort  int    `json:"targetPort"`
 	State       string `json:"state"`
@@ -40,6 +42,7 @@ func (e relayEntry) valid() bool {
 		relayHost(e.SSHHost) && validRelayPort(e.SSHPort) && relayLogin.MatchString(e.Username) &&
 		validRelayFingerprint(e.Fingerprint) && relayHost(e.Endpoint) &&
 		(validRelayPort(e.Port) || (e.Port == 0 && e.State == "pending")) &&
+		(e.TargetHost == "" || (relayHost(e.TargetHost) && !relayIPv4(e.TargetHost))) &&
 		relayIPv4(e.TargetIP) && validStoredVPNPort(e.TargetPort) && (e.State == "pending" || e.State == "active")
 }
 
@@ -78,12 +81,13 @@ type relayManager struct {
 	dir     string
 	mu      sync.Mutex
 	target  func(context.Context) (relayTarget, error)
+	lookup  relayLookup
 	probe   func(context.Context, string, int) (string, string)
 	execute func(context.Context, string, relayEntry, relayCredentials, []int) (relayReply, string)
 }
 
 func newRelayManager(dir string) *relayManager {
-	return &relayManager{dir: dir, target: installedTarget, probe: probeRelay, execute: manageRelay}
+	return &relayManager{dir: dir, target: installedTarget, lookup: net.DefaultResolver.LookupNetIP, probe: probeRelay, execute: manageRelay}
 }
 
 func (m *relayManager) load() ([]relayEntry, error) {
