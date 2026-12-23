@@ -123,22 +123,28 @@ test('only administrators on HTTPS load relay details, unknown errors are never 
   assert.match(http.root.querySelector('[role=status]').textContent,/HTTPS/);
   assert.match(moderator.relays.error('relay_host_key_changed'),/Отпечаток|отпечаток/);
   assert.match(http.relays.error('relay_ssh_auth'),/sign-in failed/);
+  assert.match(moderator.relays.error('relay_no_free_port'),/нет свободных UDP-портов.*30000–49999/);
+  assert.match(http.relays.error('relay_no_free_port'),/No free UDP ports.*30000–49999/);
   assert.doesNotMatch(moderator.relays.error('unexpected secret text'),/secret/);
 });
 
-test('new relay probes just the host and port, then sends credentials only after fingerprint confirmation',async () => {
+test('new relay leaves the UDP port automatic and displays the port assigned by the server',async () => {
   const ui = await panel();
   ui.add();
   ui.fields.name.value = 'Entry';
   ui.fields.sshHost.value = 'entry.example';
   assert.equal(ui.fields.targetIP.value,target.targetIP);
-  assert.equal(ui.fields.port.value,'62000');
+  assert.equal(ui.fields.port.value,'');
+  assert.match(ui.dialog.innerHTML,/<label for="relay-sshHost">Сервер Relay SSH<\/label>/);
+  assert.match(ui.dialog.innerHTML,/<sakuga-input id="relay-port"[^>]+placeholder="Авто"/);
+  assert.match(ui.dialog.innerHTML,/30000–49999/);
   assert.equal(ui.fields.password,undefined);
   ui.replies.push({fingerprint});
   await ui.submit();
   assert.deepEqual(ui.calls.at(-1),{path:'/relays/fingerprint',method:'POST',body:{sshHost:'entry.example',sshPort:22}});
   assert.ok(ui.dialog.innerHTML.includes(fingerprint));
   assert.match(ui.dialog.innerHTML,/независимый канал/);
+  assert.match(ui.dialog.innerHTML,/entry\.example:Авто/);
   assert.equal(ui.fields.password,undefined);
   await ui.submit();
   assert.equal(ui.calls.length,2);
@@ -150,17 +156,61 @@ test('new relay probes just the host and port, then sends credentials only after
   ui.verify();
   ui.fields.password.value = ' pass ';
   assert.equal(ui.fields.sudoPassword.disabled,true);
-  ui.rows = [relay];
-  ui.replies.push({relay});
+  const assigned = {...relay,port:41023};
+  ui.rows = [assigned];
+  ui.replies.push({relay:assigned});
   await ui.submit();
   assert.deepEqual(ui.calls[2],{path:'/relays',method:'POST',body:{
-    ...target,name:'Entry',sshHost:'entry.example',sshPort:22,endpoint:'entry.example',port:62000,
+    ...target,name:'Entry',sshHost:'entry.example',sshPort:22,endpoint:'entry.example',
     username:'root',fingerprint,auth:'password',password:' pass '
   }});
   assert.equal(ui.calls.at(-1).method,'GET');
-  assert.match(ui.list.innerHTML,/public\.example:62000/);
+  assert.match(ui.list.innerHTML,/public\.example:41023/);
+  assert.deepEqual(ui.notices,[{message:'Entry · Relay установлен · UDP 41023',error:false}]);
   assert.doesNotMatch(ui.list.innerHTML,/ pass |data-relay="forget"/);
   assert.equal(ui.dialog.open,false);
+});
+
+test('manual UDP ports can use the full range and reject zero', async () => {
+  const ui = await panel({english:true});
+  ui.add();
+  ui.fields.name.value = 'Entry';
+  ui.fields.sshHost.value = 'entry.example';
+  assert.match(ui.dialog.innerHTML,/<label for="relay-sshHost">Relay SSH server<\/label>/);
+  assert.match(ui.dialog.innerHTML,/<sakuga-input id="relay-port"[^>]+placeholder="Auto"/);
+  ui.fields.port.value = '0';
+  await assert.rejects(ui.submit(),/Enter a port between 1 and 65535/);
+  assert.equal(ui.fields.port.focused,true);
+  assert.equal(ui.calls.length,1);
+  ui.fields.port.value = '65535';
+  ui.replies.push({fingerprint});
+  await ui.submit();
+  assert.match(ui.dialog.innerHTML,/entry\.example:65535/);
+  ui.verify();
+  ui.fields.password.value = 'test';
+  ui.replies.push({relay:{...relay,port:65535}});
+  await ui.submit();
+  assert.equal(ui.calls[2].body.port,65535);
+  assert.equal(ui.calls[2].body.sshPort,22);
+});
+
+test('a pending automatic port is shown in Relay recovery until the server confirms the assignment', async () => {
+  const ui = await panel({entries:[{...relay,port:0,state:'pending'}]});
+  assert.match(ui.list.innerHTML,/public\.example:Авто/);
+  for (const action of ['check','apply','remove']) {
+    assert.ok(ui.list.innerHTML.includes(`data-relay="${action}"`));
+    ui.open(action);
+    assert.match(ui.dialog.innerHTML,/public\.example:Авто/);
+    ui.dialog.close();
+  }
+  ui.open('check');
+  ui.verify();
+  ui.fields.password.value = 'test';
+  ui.rows = [{...relay,port:44900}];
+  ui.replies.push({state:'active',port:44900});
+  await ui.submit();
+  assert.deepEqual(ui.notices,[{message:'Entry · Relay активен · UDP 44900',error:false}]);
+  assert.match(ui.list.innerHTML,/public\.example:44900/);
 });
 
 test('reject invalid inputs and malformed or stale fingerprint responses before showing secrets', async () => {
@@ -300,9 +350,9 @@ const png = value => 'data:image/png;base64,'+value;
 const direct = {config:'original',url:'vpn://original',qr:png('AA'),vpnQR:[png('BB'),png('CC')]};
 const forwarded = {config:'forwarded',url:'vpn://forwarded',qr:png('DD'),vpnQR:[png('EE')]};
 
-async function profile(options) {
+async function profile(options,{newClient=false,initial=direct}={}) {
   const {relays} = await panel({admin:false,english:true});
-  const modal = new Element(), calls = [], responses = [direct,options];
+  const modal = new Element(), calls = [], responses = newClient ? [options,initial] : [initial,options];
   modal.classList = {add(){},contains:()=>false};
   let html;
   Object.defineProperty(modal,'innerHTML',{
@@ -328,7 +378,7 @@ async function profile(options) {
       return result;
     }
   });
-  await ops.open('client/1');
+  await ops.open('client/1',newClient ? {newClient} : undefined);
   await settle();
   return {
     calls,responses,ops,modal,
@@ -361,6 +411,32 @@ test('moderator profile updates both export formats and all QR frames, switching
   assert.deepEqual(ui.calls.at(-1).body,{});
   assert.equal(ui.copy,direct.config);
   assert.ok(ui.modal.innerHTML.includes(png('AA')));
+});
+
+test('a new client exports through the first active relay even with legacy Cascade configured', async () => {
+  const relays = [relay,{...relay,id:'2'.repeat(32),name:'Second relay',port:42601}];
+  const ui = await profile({legacy:true,relays},{newClient:true,initial:forwarded});
+  const path = '/clients/client%2F1/profile';
+  assert.deepEqual(ui.calls,[{path:'/relay-options',method:'GET',body:undefined},
+    {path,method:'POST',body:{relayId:relay.id}}]);
+  assert.ok(ui.slot.innerHTML.includes(`id="profile-relay" value="${relay.id}"`));
+  assert.equal(ui.copy,forwarded.config);
+  assert.ok(ui.modal.innerHTML.includes(png('DD')));
+  ui.responses.push(direct);
+  await ui.change('direct');
+  assert.deepEqual(ui.calls.at(-1),{path,method:'POST',body:{relayId:'direct'}});
+  assert.equal(ui.copy,direct.config);
+});
+
+test('a new client exports the server default when no active relays are available', async () => {
+  for (const data of [{relays:[]},{legacy:true,relays:[]},new Error('legacy API')]) {
+    const ui = await profile(data,{newClient:true});
+    assert.deepEqual(ui.calls,[{path:'/relay-options',method:'GET',body:undefined},
+      {path:'/clients/client%2F1/profile',method:'POST',body:{}}]);
+    assert.equal(ui.copy,direct.config);
+    if (data.legacy) assert.match(ui.slot.innerHTML,/Server default \(Cascade\)/);
+    else assert.equal(ui.slot.innerHTML,undefined);
+  }
 });
 
 test('legacy Cascade offers explicit direct access, errors restore the previous selection and late requests do not replace dialogs',async () => {

@@ -14,10 +14,11 @@ import (
 )
 
 func testRelayInput() relayCreate {
+	port := 62000
 	return relayCreate{
 		relayAccess: relayAccess{Username: "operator", relayCredentials: relayCredentials{Auth: "password", Password: "only-in-memory"}},
 		Name:        "Office", SSHHost: "ssh.example.org", SSHPort: 22,
-		Endpoint: "relay.example.org", Port: 62000, TargetIP: "10.10.1.2", TargetPort: 40123,
+		Endpoint: "relay.example.org", Port: &port, TargetIP: "10.10.1.2", TargetPort: 40123,
 		Fingerprint: "SHA256:" + base64.RawStdEncoding.EncodeToString(make([]byte, 32)),
 	}
 }
@@ -37,15 +38,18 @@ func TestRelayHTTP(t *testing.T) {
 		return input.Fingerprint, ""
 	}
 	var calls []string
-	m.execute = func(_ context.Context, action string, item relayEntry, auth relayCredentials) (string, string) {
+	m.execute = func(_ context.Context, action string, item relayEntry, auth relayCredentials, reserved []int) (relayReply, string) {
 		calls = append(calls, action)
 		if item.Fingerprint != input.Fingerprint || auth.Password != input.Password || item.TargetPort != input.TargetPort {
 			t.Fatal("missing host pin, destination or credentials")
 		}
-		if action == "remove" {
-			return "removed", ""
+		if item.Port != *input.Port || len(reserved) != 0 {
+			t.Fatal("manual port changed")
 		}
-		return "active", ""
+		if action == "remove" {
+			return relayReply{state: "removed"}, ""
+		}
+		return relayReply{state: "active"}, ""
 	}
 	anon := accountHTTPClient{handler: s.handler()}
 	const root = "/api/v1/relays"
@@ -110,8 +114,8 @@ func TestRelayInterruptedInstallAndProfile(t *testing.T) {
 	input := testRelayInput()
 	m.target = func(context.Context) (relayTarget, error) { return relayTarget{Port: input.TargetPort}, nil }
 	outcome := "relay_ssh_auth"
-	m.execute = func(context.Context, string, relayEntry, relayCredentials) (string, string) {
-		return "active", outcome
+	m.execute = func(context.Context, string, relayEntry, relayCredentials, []int) (relayReply, string) {
+		return relayReply{state: "active"}, outcome
 	}
 	ctx := context.Background()
 	for _, code := range []string{"relay_ssh_auth", "relay_ssh_timeout"} {
@@ -159,6 +163,79 @@ func TestRelayInterruptedInstallAndProfile(t *testing.T) {
 	original.Port++
 	if _, code := profileConfig(original, bytes.NewReader(body)); code != "relay_target_changed" {
 		t.Fatal("ignored port change")
+	}
+}
+
+func TestRelayAutomaticPort(t *testing.T) {
+	input := testRelayInput()
+	input.Port = nil
+	m := newRelayManager(t.TempDir())
+	m.target = func(context.Context) (relayTarget, error) { return relayTarget{Port: input.TargetPort}, nil }
+	ctx := t.Context()
+	var reserved []int
+	var last relayEntry
+	result := "active:30000"
+	m.execute = func(_ context.Context, action string, e relayEntry, _ relayCredentials, ports []int) (relayReply, string) {
+		last, reserved = e, ports
+		return parseRelayReply(result, e.Port == 0)
+	}
+	for _, invalid := range []int{0, -1, 65536} {
+		bad := input
+		bad.Port = &invalid
+		if _, code := m.change(ctx, "create", "", bad, bad.relayAccess); code != "relay_invalid" {
+			t.Fatalf("manual port %d: %s", invalid, code)
+		}
+	}
+	resp, code := m.change(ctx, "create", "", input, input.relayAccess)
+	if code != "" || last.Port != 0 || resp["relay"].(relayEntry).Port != 30000 {
+		t.Fatal("did not return assigned port", code)
+	}
+	first := last.ID
+	result = "active"
+	if _, code := m.change(ctx, "apply", first, relayCreate{}, input.relayAccess); code != "" || last.Port != 30000 {
+		t.Fatal("reapply must use assigned port", code)
+	}
+	input.Name = "Second"
+	result = "no_free_port"
+	if _, code := m.change(ctx, "create", "", input, input.relayAccess); code != "relay_no_free_port" || len(reserved) != 1 || reserved[0] != 30000 {
+		t.Fatal("expected reserved port and explicit exhaustion", code)
+	}
+	result = "active:50000"
+	if _, code := m.change(ctx, "create", "", input, input.relayAccess); code != "relay_remote_error" {
+		t.Fatal("accepted out-of-range remote port", code)
+	}
+	rows, err := m.load()
+	if err != nil || len(rows) != 2 || rows[1].Port != 0 || rows[1].State != "pending" {
+		t.Fatal("lost unknown outcome", err)
+	}
+	id := rows[1].ID
+	result = "active:49999"
+	recovered, code := m.change(ctx, "check", id, relayCreate{}, input.relayAccess)
+	if code != "" || recovered["port"] != 49999 || last.ID != id || last.Port != 0 {
+		t.Fatal("cannot recover assigned port by ID", code)
+	}
+	payload, _ := json.Marshal(object{"relayId": id})
+	body, code := m.profileRequest(payload)
+	if code != "" || !bytes.Contains(body, []byte(`"port":49999`)) {
+		t.Fatal("profile is missing assigned port", code)
+	}
+	result = "removed"
+	if _, code := m.change(ctx, "remove", id, relayCreate{}, input.relayAccess); code != "" || last.Port != 49999 {
+		t.Fatal("removal must use assigned port", code)
+	}
+}
+
+func TestRelayPortReplies(t *testing.T) {
+	for _, reply := range []string{"active", "active:0", "active:29999", "active:50000", "active:030000", "active:30000\n", "removed:30000", "active:30000 extra"} {
+		if _, code := parseRelayReply(reply, true); code != "relay_remote_error" {
+			t.Errorf("unexpected auto response %q accepted", reply)
+		}
+	}
+	if _, code := parseRelayReply("active:30000", false); code != "relay_remote_error" {
+		t.Fatal("manual response cannot override port")
+	}
+	if reply, code := parseRelayReply("inactive:40000", true); code != "" || reply.state != "inactive" || reply.port != 40000 {
+		t.Fatal("missing port for inactive relay")
 	}
 }
 

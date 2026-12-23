@@ -680,7 +680,7 @@ function showModal(title,description,content,onSubmit,submit=tr('Сохрани�
 function confirmAction(title,description,body,action,submit=tr('Продолжить','Continue')){showModal(title,description,`<div class="notice">${esc(body)}</div>`,action,submit,true);}
 function clientById(id){return (state.status?.clients||[]).find(c=>String(c.id)===String(id));}
 async function reloadStatus(){const s=await api('/status');statusVersion++;state.status=s;updateChrome();return s;}
-function createClient(){showModal(tr('Новый клиент','New client'),tr('Создайте отдельный профиль для устройства.','Create a separate profile for this device.'),`<div class="field"><label for="client-name">${tr('Название устройства','Device name')}</label><sakuga-input id="client-name" name="name" required maxlength="100" placeholder="${tr('Например, Мой ноутбук','e.g. My laptop')}" autofocus></sakuga-input><small>${tr('Это имя видно только в панели.','This name is only visible in the panel.')}</small></div>`,async form=>{const name=form.elements.name.value.trim();if(!name)throw new Error(tr('Укажите название клиента','Enter a client name'));const result=await api('/clients','POST',{name});await reloadStatus();if(state.page==='clients')renderClients();if(state.page==='overview')updateOverview();toast(tr('Клиент создан','Client created'));if(result.id){await showProfile(result.id);return false;}},tr('Создать клиента','Create client'));}
+function createClient(){showModal(tr('Новый клиент','New client'),tr('Создайте отдельный профиль для устройства.','Create a separate profile for this device.'),`<div class="field"><label for="client-name">${tr('Название устройства','Device name')}</label><sakuga-input id="client-name" name="name" required maxlength="100" placeholder="${tr('Например, Мой ноутбук','e.g. My laptop')}" autofocus></sakuga-input><small>${tr('Это имя видно только в панели.','This name is only visible in the panel.')}</small></div>`,async form=>{const name=form.elements.name.value.trim();if(!name)throw new Error(tr('Укажите название клиента','Enter a client name'));const result=await api('/clients','POST',{name});await reloadStatus();if(state.page==='clients')renderClients();if(state.page==='overview')updateOverview();toast(tr('Клиент создан','Client created'));if(result.id){await showProfile(result.id,{newClient:true});return false;}},tr('Создать клиента','Create client'));}
 function editClient(id){const c=clientById(id);if(!c)return;showModal(tr('Название клиента','Client name'),tr('Изменение не влияет на существующее подключение.','Renaming this client keeps the current connection active.'),`<div class="field"><label for="client-name">${tr('Название устройства','Device name')}</label><sakuga-input id="client-name" name="name" value="${esc(c.name)}" maxlength="100" required autofocus></sakuga-input></div>`,async f=>{const name=f.elements.name.value.trim();if(!name)throw new Error(tr('Укажите название клиента','Enter a client name'));await api(`/clients/${encodeURIComponent(id)}`,'PATCH',{name});await reloadStatus();if(state.page==='clients')renderClients();toast(tr('Название обновлено','Client renamed'));});}
 function deleteClient(id){const c=clientById(id);if(!c)return;confirmAction(tr('Удалить клиента?','Delete client?'),c.name,tr('Профиль и доступ этого устройства будут удалены.','This will delete the profile and revoke access for this device.'),async()=>{await api(`/clients/${encodeURIComponent(id)}`,'DELETE',{});await reloadStatus();if(state.page==='clients' && state.client===id)location.replace('#clients');else if(state.page==='clients')updateClientStats();if(state.page==='overview')updateOverview();toast(tr('Клиент удалён','Client deleted'));},tr('Удалить','Delete'));}
 function rotateClient(id){const c=clientById(id);if(!c)return;confirmAction(tr('Обновить ключи?','Rotate keys?'),c.name,tr('Текущий профиль перестанет работать. После обновления установите новый профиль на устройство.','The current profile will stop working. Install the new profile on the device after rotating the keys.'),async()=>{await api(`/clients/${encodeURIComponent(id)}/rotate`,'POST',{});await reloadStatus();updateClientStats();toast(tr('Ключи обновлены','Keys rotated'));await showProfile(id);return false;},tr('Обновить ключи','Rotate keys'));}
@@ -718,18 +718,24 @@ async function toggleClient(el) {
   finally{unlock();updateClientStats();}
 }
 let profile=null;
-async function showProfile(id) {
+async function showProfile(id, {newClient=false}={}) {
   const c=clientById(id);
   if(!c) return;
   showModal(tr('Профиль подключения','Connection profile'),c.name,`<div class="notice">${tr('Получаем профиль…','Loading profile…')}</div>`,null,'');
   const pending=$('.notice',modal);
   try {
     const path='/clients/'+encodeURIComponent(id)+'/profile';
-    const data=await api(path,'POST',{});
+    // On first issue, resolve the route before displaying a QR code or link.
+    // The server lists active relays in creation order for the current AWG port.
+    const options=newClient ? await AWGRelays.options(api) : undefined;
     if(!modal.open || !pending.isConnected) return;
-    const current={...data,name:c.name,tab:'conf',qrIndex:0,path,relayId:''};
+    const relayId=options?.relays[0]?.id || '';
+    const data=await api(path,'POST',relayId ? {relayId} : {});
+    if(!modal.open || !pending.isConnected) return;
+    const current={...data,name:c.name,tab:'conf',qrIndex:0,path,relayId,options};
     profile=current;
     renderProfile();
+    if(newClient)return;
     // Older servers have no relay directory. A slow or failed lookup must
     // never block the original profile or replace a later client's dialog.
     AWGRelays.options(api).then(options=>{

@@ -89,28 +89,62 @@ func probeRelay(ctx context.Context, host string, port int) (string, string) {
 	return fp, ""
 }
 
-func manageRelay(ctx context.Context, action string, item relayEntry, creds relayCredentials) (string, string) {
+type relayReply struct {
+	state string
+	port  int
+}
+
+func manageRelay(ctx context.Context, action string, item relayEntry, creds relayCredentials, reserved []int) (relayReply, string) {
 	if !item.valid() || (action != "apply" && action != "check" && action != "remove") {
-		return "", "relay_invalid"
+		return relayReply{}, "relay_invalid"
 	}
 	addr, code := relayAddress(ctx, item.SSHHost, item.SSHPort)
 	if code != "" {
-		return "", code
+		return relayReply{}, code
 	}
 	if action == "apply" && addr == net.JoinHostPort(item.TargetIP, strconv.Itoa(item.SSHPort)) {
-		return "", "relay_loop"
+		return relayReply{}, "relay_loop"
 	}
-	args := fmt.Sprintf("%s %s %d %s %d", action, item.ID, item.Port, item.TargetIP, item.TargetPort)
+	port := strconv.Itoa(item.Port)
+	if item.Port == 0 {
+		port = "auto"
+	}
+	args := fmt.Sprintf("%s %s %s %s %d", action, item.ID, port, item.TargetIP, item.TargetPort)
+	if len(reserved) > 0 {
+		ports := make([]string, len(reserved))
+		for i, n := range reserved {
+			ports[i] = strconv.Itoa(n)
+		}
+		args += " " + strings.Join(ports, ",")
+	}
 	result, err := runRelaySSH(ctx, addr, item.Username, item.Fingerprint, creds, args, relayProgram)
 	if err != nil {
-		return "", relayErrorCode(err)
+		return relayReply{}, relayErrorCode(err)
+	}
+	return parseRelayReply(result, item.Port == 0)
+}
+
+// An auto request must recover the actual port before the relay can appear in
+// a client profile. Manual and previously resolved ports cannot be replaced.
+func parseRelayReply(result string, auto bool) (relayReply, string) {
+	if state, raw, ok := strings.Cut(result, ":"); ok {
+		port, err := strconv.Atoi(raw)
+		if !auto || (state != "active" && state != "inactive") || err != nil || len(raw) != 5 || port < 30000 || port > 49999 {
+			return relayReply{}, "relay_remote_error"
+		}
+		return relayReply{state: state, port: port}, ""
 	}
 	switch result {
-	case "active", "inactive", "missing", "removed":
-		return result, ""
-	case "invalid", "not_root", "unsupported", "nft_missing", "busy", "conflict", "port_busy",
+	case "active", "inactive":
+		if auto {
+			return relayReply{}, "relay_remote_error"
+		}
+		return relayReply{state: result}, ""
+	case "missing", "removed":
+		return relayReply{state: result}, ""
+	case "invalid", "not_root", "unsupported", "nft_missing", "busy", "conflict", "port_busy", "no_free_port",
 		"loop", "firewall", "no_route", "apply_failed", "remove_failed", "rollback_failed":
-		return "", "relay_" + result
+		return relayReply{}, "relay_" + result
 	}
-	return "", "relay_remote_error"
+	return relayReply{}, "relay_remote_error"
 }

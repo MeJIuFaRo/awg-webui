@@ -5,6 +5,7 @@
   const path = '/relays';
   const maxKey = 32 * 1024;
   const maxPassword = 1024;
+  const autoPort = () => tr('Авто','Auto');
 
   // Never show raw SSH output, request contents or an unrecognized server error.
   function error(code) {
@@ -29,6 +30,7 @@
       case 'relay_nft_missing': return tr('На сервере Relay нет nftables.','The relay server is missing nftables.');
       case 'relay_conflict': return tr('Правила на сервере Relay конфликтуют с настройками панели.','Existing relay rules conflict with the panel settings.');
       case 'relay_port_busy': return tr('Входной UDP-порт занят. Выберите другой.','The incoming UDP port is in use. Choose another port.');
+      case 'relay_no_free_port': return tr('На сервере Relay нет свободных UDP-портов в диапазоне 30000–49999.','No free UDP ports on the relay server in the range 30000–49999.');
       case 'relay_loop': return tr('Получится петля пересылки. Проверьте адрес назначения.','This would create a forwarding loop. Check the destination address.');
       case 'relay_firewall': return tr('Нужен отдельный хост без активных Docker, UFW и конфликтующих правил пересылки.','Use a separate host without active Docker, UFW or conflicting forwarding rules.');
       case 'relay_no_route': return tr('С Relay нет маршрута до VPN-сервера. Проверьте IPv4 назначения.','No route from the relay to the VPN server. Check the destination IPv4 address.');
@@ -106,25 +108,28 @@
     if (!name) throw new Error(tr('Укажите название Relay.','Enter a relay name.'));
     if (!validHost(sshHost) || !validHost(endpoint)) throw new Error(tr('Введите IPv4 или домен без схемы и порта.','Enter an IPv4 address or domain without a scheme or port.'));
     if (!validIPv4(targetIP)) throw new Error(tr('Введите IPv4 VPN-сервера, доступный с Relay.','Enter the VPN server IPv4 address reachable from the relay.'));
-    return {name,sshHost,sshPort:port('sshPort'),endpoint,port:port('port'),targetIP,targetPort};
+    const relay = {name,sshHost,sshPort:port('sshPort'),endpoint,targetIP,targetPort};
+    if (text('port')) relay.port = port('port');
+    return relay;
   }
 
   function setupFields(defaults, esc) {
-    const port = (name,label,value) => `<div class="field"><label for="relay-${name}">${label}</label>
-      <sakuga-input id="relay-${name}" name="${name}" inputmode="numeric" value="${esc(value)}" maxlength="5" required></sakuga-input></div>`;
     return `<div class="relay-fields">
       <div class="field"><label for="relay-name">${tr('Название Relay','Relay name')}</label>
         <sakuga-input id="relay-name" name="name" value="${esc(defaults.name)}" maxlength="64" required autofocus></sakuga-input></div>
       <div class="relay-pair">
-        <div class="field"><label for="relay-sshHost">${tr('Сервер SSH','SSH host')}</label>
+        <div class="field"><label for="relay-sshHost">${tr('Сервер Relay SSH','Relay SSH server')}</label>
           <sakuga-input id="relay-sshHost" name="sshHost" value="${esc(defaults.sshHost)}" placeholder="relay.example.com" maxlength="253" spellcheck="false" autocapitalize="none" required></sakuga-input></div>
-        ${port('sshPort',tr('Порт SSH','SSH port'),defaults.sshPort || 22)}
+        <div class="field"><label for="relay-sshPort">${tr('Порт SSH','SSH port')}</label>
+          <sakuga-input id="relay-sshPort" name="sshPort" inputmode="numeric" value="${esc(defaults.sshPort || 22)}" maxlength="5" required></sakuga-input></div>
       </div>
       <div class="relay-pair">
         <div class="field"><label for="relay-endpoint">${tr('Адрес Relay для клиентов','Relay address for clients')}</label>
           <sakuga-input id="relay-endpoint" name="endpoint" value="${esc(defaults.endpoint)}" placeholder="${tr('Как у SSH','Same as SSH host')}" maxlength="253" spellcheck="false" autocapitalize="none" aria-describedby="relay-endpoint-help"></sakuga-input></div>
-        ${port('port',tr('Вход UDP','UDP port'),defaults.port || 62000)}
+        <div class="field"><label for="relay-port">${tr('Вход UDP','UDP port')}</label>
+          <sakuga-input id="relay-port" name="port" inputmode="numeric" value="${esc(defaults.port)}" placeholder="${autoPort()}" maxlength="5" aria-describedby="relay-port-help"></sakuga-input></div>
         <small id="relay-endpoint-help" class="help">${tr('IPv4 или домен для профилей. Для каждого назначения нужен отдельный UDP-порт.','IPv4 address or domain for client profiles. Each destination needs a separate UDP port.')}</small>
+        <small id="relay-port-help" class="help">${tr('Оставьте порт пустым для выбора случайного свободного порта из диапазона 30000–49999.','Leave the port blank to select a random free port from 30000–49999.')}</small>
       </div>
       <div class="relay-pair">
         <div class="field"><label for="relay-targetIP">${tr('IPv4 VPN-сервера','VPN server IPv4')}</label>
@@ -183,7 +188,7 @@
   }
 
   function route(relay, esc) {
-    return `<span>${esc(relay.endpoint)}:${esc(relay.port)}</span> <b>→</b> <span>${esc(relay.targetIP)}:${esc(relay.targetPort)}</span>`;
+    return `<span>${esc(relay.endpoint)}:${esc(relay.port || autoPort())}</span> <b>→</b> <span>${esc(relay.targetIP)}:${esc(relay.targetPort)}</span>`;
   }
 
   function authorization(ctx, dialog, relay, action, label, send, back) {
@@ -396,7 +401,9 @@
           ctx.toast(tr('Запись удалена из панели','Relay forgotten in panel'));
         } else {
           if (!Object.hasOwn(result,state)) throw new Error(error());
-          ctx.toast(`${relay.name} · ${result[state]}`, !['active','removed'].includes(state));
+          const port = create ? response.relay.port : response.port;
+          const details = state === 'active' && port ? ` · UDP ${port}` : '';
+          ctx.toast(`${relay.name} · ${result[state]}${details}`, !['active','removed'].includes(state));
         }
         failedRemoval.delete(relay.id);
       } catch (e) {

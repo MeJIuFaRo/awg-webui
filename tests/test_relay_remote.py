@@ -41,6 +41,8 @@ class RelayTest(unittest.TestCase):
         self.forward = r.IPV4 / "ip_forward"
         self.forward.write_text("0")
         self.active = self.docker = self.occupied = self.local = False
+        self.sockets = ""
+        self.socket_queries = []
         self.other = []
         self.table = []
         self.batches = []
@@ -77,6 +79,9 @@ class RelayTest(unittest.TestCase):
                 return json.dumps([{"type": "local", "dev": "lo"}] if self.local else [{"dev": "eth0"}])
             return json.dumps(self.links)
         if tool == "ss":
+            self.socket_queries.append(args)
+            if args == ("-Huan",):
+                return self.sockets
             return "occupied" if self.occupied else ""
         if tool == "nft" and args == ("-jns", "list", "ruleset"):
             return json.dumps({"nftables": self.table + self.other})
@@ -159,6 +164,90 @@ class RelayTest(unittest.TestCase):
         self.assertNotIn("40000", self.batches[-1])
         self.assertEqual(self.manage("remove", OTHER, "40001"), "removed")
         self.assertEqual(self.manage("remove"), "removed")
+        self.assert_clean()
+
+    def test_auto_arguments(self):
+        args = ["apply", OWNER, "auto", TARGET, "51820"]
+        for bad in (["check", *args[1:], "30000"], ["remove", *args[1:], "30000"],
+                    ["apply", OWNER, "40000", TARGET, "51820", "30000"], args + ["30000", "30001"],
+                    ["apply", "bad", "auto", TARGET, "51820"], ["apply", OWNER, "auto", TARGET, "0"]):
+            with self.subTest(bad=bad), self.assertRaisesRegex(self.r.Failure, "^invalid$"):
+                self.r.main(bad)
+        for value in ("", "0", "01", "65536", "1,", ",1", "1,,2", "1;id", ",".join(["1"] * 32)):
+            with self.subTest(value=value), self.assertRaisesRegex(self.r.Failure, "^invalid$"):
+                self.r.main(args + [value])
+        with patch.object(os, "geteuid", return_value=1000, create=True):
+            for valid in (args, args + [",".join(map(str, range(1, 32)))], args + ["1,65535"]):
+                with self.assertRaisesRegex(self.r.Failure, "^not_root$"):
+                    self.r.main(valid)
+        self.assert_clean()
+
+    def test_auto_avoids_existing_relays_reservations_sockets_and_redirects(self):
+        self.manage("apply", OTHER, "30000")
+        self.sockets = ("UNCONN 0 0 0.0.0.0:30001 0.0.0.0:*\n"
+                        "ESTAB 0 0 [::1]:30002 [::1]:30007")
+        for number, action in ((30003, "redirect"), (30004, "tproxy"), (30005, "dnat"), (30007, "dnat")):
+            payload = {"protocol": "tcp" if number == 30007 else "udp", "field": "dport"}
+            match = {"op": "==", "left": {"payload": payload}, "right": number}
+            self.other.append({"rule": {"family": "inet", "table": "nat", "chain": "prerouting",
+                                        "expr": [{"match": match}, {action: {"port": 5555}}]}})
+        with patch("secrets.choice", side_effect=min):
+            status = self.r.manage("apply", OWNER, "auto", TARGET, "51820", ["30006"])
+        self.assertEqual(status, "active:30007")
+        self.assertEqual(self.manage("check", OTHER, "30000"), "active")
+        self.assertEqual(self.manage("remove", port="auto"), "removed")
+        self.assertEqual(self.manage("check", OTHER, "30000"), "active")
+        self.assertEqual(self.manage("remove", OTHER, "30000"), "removed")
+        self.assert_clean()
+
+    def test_auto_recovers_after_lost_reply_and_respects_bounds(self):
+        for choose, port in ((min, "30000"), (max, "49999")):
+            with self.subTest(port=port), patch("secrets.choice", side_effect=choose) as draw:
+                self.assertEqual(self.manage("check", port="auto"), "missing")
+                self.assertEqual(self.manage("apply", port="auto"), "active:" + port)
+                self.assertEqual(self.manage("apply", port="auto"), "active:" + port)
+                self.assertEqual(self.manage("check", port="auto"), "active:" + port)
+                self.assertEqual(self.manage("check", port=port), "active")
+                self.assertEqual(self.manage("check", OTHER, "auto"), "missing")
+                self.assertEqual(self.manage("remove", OTHER, "auto"), "removed")
+                self.assertEqual(self.r.read_ports(), {port: [OWNER, TARGET, "51820"]})
+                self.table.clear()
+                self.assertEqual(self.manage("check", port="auto"), "inactive:" + port)
+                self.assertEqual(self.manage("apply", port="auto"), "active:" + port)
+                self.assertEqual(self.manage("remove", port="auto"), "removed")
+                self.assertEqual(self.manage("remove", port="auto"), "removed")
+                draw.assert_called_once()
+                self.assert_clean()
+
+    def test_auto_refuses_mismatched_target_or_ambiguous_owner(self):
+        self.manage()
+        for action in ("apply", "check", "remove"):
+            for changes in ({"dest": "1"}, {"target": "192.168.10.31"}):
+                with self.assertRaisesRegex(self.r.Failure, "^conflict$"):
+                    self.manage(action, port="auto", **changes)
+        self.assertEqual(len(self.batches), 1)
+        self.manage(port="40001")
+        for action in ("apply", "check", "remove"):
+            with self.assertRaisesRegex(self.r.Failure, "^conflict$"):
+                self.manage(action, port="auto")
+        self.assertEqual(len(self.batches), 2)
+
+    def test_auto_exhaustion_uses_one_socket_listing(self):
+        self.sockets = "\n".join(f"UNCONN 0 0 *:{number} *:*" for number in range(30000, 50000))
+        with self.assertRaisesRegex(self.r.Failure, "^no_free_port$"):
+            self.manage(port="auto")
+        self.assertEqual(self.socket_queries, [("-Huan",)])
+        self.sockets = ""
+        self.other = [{"rule": {"family": "ip", "table": "nat", "chain": "prerouting",
+                                "expr": [{"dnat": {"addr": TARGET}}]}}]
+        with self.assertRaisesRegex(self.r.Failure, "^no_free_port$"):
+            self.manage(port="auto")
+        self.assert_clean()
+
+    def test_auto_rechecks_socket_before_install(self):
+        self.occupied = True
+        with self.assertRaisesRegex(self.r.Failure, "^port_busy$"):
+            self.manage(port="auto")
         self.assert_clean()
 
     def test_refuse_socket_redirect_firewall_and_loop(self):

@@ -22,7 +22,7 @@ type relayCreate struct {
 	SSHPort     int    `json:"sshPort"`
 	Fingerprint string `json:"fingerprint"`
 	Endpoint    string `json:"endpoint"`
-	Port        int    `json:"port"`
+	Port        *int   `json:"port,omitempty"`
 	TargetIP    string `json:"targetIP"`
 	TargetPort  int    `json:"targetPort"`
 }
@@ -173,15 +173,20 @@ func (m *relayManager) change(ctx context.Context, action, id string, input rela
 			ID: hex.EncodeToString(randomBytes(16)), Name: strings.TrimSpace(input.Name),
 			SSHHost: strings.ToLower(strings.TrimSpace(input.SSHHost)), SSHPort: input.SSHPort,
 			Username: strings.TrimSpace(access.Username), Fingerprint: input.Fingerprint,
-			Endpoint: strings.ToLower(strings.TrimSpace(input.Endpoint)), Port: input.Port,
+			Endpoint: strings.ToLower(strings.TrimSpace(input.Endpoint)),
 			TargetIP: strings.TrimSpace(input.TargetIP), TargetPort: target.Port, State: "pending",
+		}
+		if input.Port != nil {
+			if !validRelayPort(*input.Port) {
+				return nil, "relay_invalid"
+			}
+			entry.Port = *input.Port
 		}
 		if !entry.valid() {
 			return nil, "relay_invalid"
 		}
 		for _, e := range list {
-			if strings.EqualFold(e.Name, entry.Name) || (e.Port == entry.Port &&
-				(e.SSHHost == entry.SSHHost || e.Endpoint == entry.Endpoint || e.Fingerprint == entry.Fingerprint)) {
+			if strings.EqualFold(e.Name, entry.Name) || (entry.Port != 0 && e.Port == entry.Port && e.sharesAddress(entry)) {
 				return nil, "relay_duplicate"
 			}
 		}
@@ -218,7 +223,17 @@ func (m *relayManager) change(ctx context.Context, action, id string, input rela
 	if adding && m.save(list) != nil {
 		return nil, "relay_storage"
 	}
-	state, code := m.execute(ctx, action, entry, access.relayCredentials)
+	// Reserve known ports even if an older rule is currently inactive. The
+	// remote host checks its own sockets and forwarding rules under its lock.
+	var reserved []int
+	if entry.Port == 0 && action == "apply" {
+		for _, other := range list {
+			if other.Port != 0 && entry.sharesAddress(other) {
+				reserved = append(reserved, other.Port)
+			}
+		}
+	}
+	reply, code := m.execute(ctx, action, entry, access.relayCredentials, reserved)
 	if code != "" {
 		// If we lost contact after dispatch the rules may still be active.
 		uncertain := code == "relay_ssh_timeout" || code == "relay_remote_error" || code == "relay_rollback_failed"
@@ -234,15 +249,25 @@ func (m *relayManager) change(ctx context.Context, action, id string, input rela
 		}
 		return nil, code
 	}
+	state := reply.state
+	if reply.port != 0 {
+		for _, other := range list {
+			if other.ID != entry.ID && other.Port == reply.port && entry.sharesAddress(other) {
+				return nil, "relay_conflict"
+			}
+		}
+		entry.Port = reply.port
+	}
 	switch {
 	case action == "remove" && (state == "removed" || state == "missing"):
 		list = append(list[:index], list[index+1:]...)
 		state = "removed"
-	case state == "active" && (action == "check" || action == "apply"):
+	case state == "active" && validRelayPort(entry.Port) && (action == "check" || action == "apply"):
 		entry.State = "active"
 		list[index] = entry
 	case action == "check" && (state == "inactive" || state == "missing"):
 		list[index].State = "pending"
+		list[index].Port = entry.Port
 	default:
 		return nil, "relay_remote_error"
 	}
@@ -252,5 +277,5 @@ func (m *relayManager) change(ctx context.Context, action, id string, input rela
 	if adding {
 		return object{"relay": entry}, ""
 	}
-	return object{"state": state}, ""
+	return object{"state": state, "port": entry.Port}, ""
 }

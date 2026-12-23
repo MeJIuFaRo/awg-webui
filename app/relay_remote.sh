@@ -240,6 +240,9 @@ if "SOURCE" not in globals():
 
 
 # Management (only sent over SSH).
+import secrets
+
+AUTO_PORTS = range(30000, 50000)
 HELPER = BASE / "relay.py"
 RUNTIME = SOURCE.split("# Management (only sent over SSH).")[0]
 UNIT = Path("/etc/systemd/system") / (NAME + ".service")
@@ -301,12 +304,49 @@ def uninstall():
     run("systemctl", "daemon-reload")
 
 
-def manage(action, owner, port, target, dest):
+def choose_port(before, other, reserved):
+    busy = set(before).union(reserved)
+    # One listing for the whole range. preflight rechecks the selected socket.
+    for line in run("ss", "-Huan").splitlines():
+        fields = line.split()
+        require(len(fields) >= 5 and ":" in fields[-2], "unsupported")
+        busy.add(fields[-2].rsplit(":", 1)[1])  # local endpoint, not the peer
+    for kind, obj in other:
+        if kind != "rule":
+            continue
+        rule = obj["expr"]
+        # A redirect matching even an empty port set blocks the entire range.
+        # Use the runtime predicate for exact matches too, once per rule value.
+        require(not redirects(rule, ()), "no_free_port")
+        for expr in rule:
+            value = expr.get("match", {}).get("right")
+            if isinstance(value, int) and redirects(rule, (str(value),)):
+                busy.add(str(value))
+                break
+    free = [port for port in map(str, AUTO_PORTS) if port not in busy]
+    require(free, "no_free_port")
+    return secrets.choice(free)
+
+
+def manage(action, owner, port, target, dest, reserved=()):
     before, active = current()
     state, digest, other = snapshot()
     require(not state or state["ports"] == before)
-    require(port not in before or before[port][0] == owner)
     entry = [owner, target, dest]
+    suffix = ""
+    if port == "auto":
+        # SSH may have disconnected after installation but before the reply.
+        owned = [p for p, item in before.items() if item[0] == owner]
+        if owned:
+            require(len(owned) == 1)
+            port = owned[0]
+            require(int(port) in AUTO_PORTS and before[port] == entry)
+        elif action == "apply":
+            port = choose_port(before, other, reserved)
+        else:
+            return "missing" if action == "check" else "removed"
+        suffix = ":" + port
+    require(port not in before or before[port][0] == owner)
     if action == "check" and port not in before:
         return "missing"
     if (action != "remove" and active and LINK.exists() and digest
@@ -314,9 +354,9 @@ def manage(action, owner, port, target, dest):
         preflight({port: entry}, other)
         links = interfaces()
         if links and all(p.read_text().strip() == "1" for p in links.values()):
-            return "active"
+            return "active" + suffix
     if action == "check":
-        return "inactive"
+        return "inactive" + suffix
     after = before.copy()
     if action == "apply":
         after[port] = entry
@@ -352,13 +392,20 @@ def manage(action, owner, port, target, dest):
         except Exception:
             raise Failure("rollback_failed")
         raise
-    return "active" if action == "apply" else "removed"
+    return "active" + suffix if action == "apply" else "removed"
 
 
 def main(args):
-    require(len(args) == 5 and args[0] in ("apply", "check", "remove"), "invalid")
-    action, owner, port, target, dest = args
-    validate(port, owner, target, dest)
+    require(len(args) in (5, 6) and args[0] in ("apply", "check", "remove"), "invalid")
+    action, owner, port, target, dest = args[:5]
+    validate(str(AUTO_PORTS.start) if port == "auto" else port, owner, target, dest)
+    reserved = ()
+    if len(args) == 6:
+        require(action == "apply" and port == "auto", "invalid")
+        reserved = args[5].split(",")
+        require(len(reserved) <= 31, "invalid")
+        for number in reserved:
+            validate(number, owner, target, dest)
     require(os.geteuid() == 0, "not_root")
     require(shutil.which("nft"), "nft_missing")
     require(Path("/run/systemd/system").is_dir()
@@ -371,7 +418,7 @@ def main(args):
     except BlockingIOError:
         raise Failure("busy")
     try:
-        return manage(*args)
+        return manage(action, owner, port, target, dest, reserved)
     finally:
         os.close(lock)
 
