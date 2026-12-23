@@ -101,6 +101,8 @@ test('one upload, transient proxy outage, real status refresh and confirmed retu
   assert.equal(ui.action('auto').hidden,true);
   ui.action('upload').click();
   assert.match(ui.dialog.innerHTML,/panel\.example/);
+  assert.match(ui.dialog.innerHTML,/>Сертификат сервера</);
+  assert.match(ui.dialog.innerHTML,/промежуточные сертификаты.*в тот же файл после сертификата сервера/);
   assert.match(ui.dialog.innerHTML,/Имя и IP-адрес не проверяются/);
   assert.match(ui.dialog.innerHTML,/браузер может показать предупреждение/);
   ui.choose('certificate', new File(['chain'], 'fullchain.crt'));
@@ -175,7 +177,7 @@ test('certificate errors distinguish PEM format, key mismatch, validity dates an
   const ru = panel({admin:false}), en = panel({admin:false,english:true});
   for (const [code,russian,english] of [
     ['invalid_certificate', /сертификат в формате PEM/, /PEM certificate/],
-    ['invalid_chain', /цепочку сертификатов.*PEM/, /certificate chain.*PEM/],
+    ['invalid_chain', /файл сертификата.*PEM/, /certificate file.*PEM/],
     ['invalid_key', /ключ.*без пароля/, /unencrypted PEM private key/],
     ['key_mismatch', /не соответствует/, /does not match/],
     ['invalid_dates', /просрочен/, /expired/],

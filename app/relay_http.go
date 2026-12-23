@@ -58,11 +58,15 @@ func (m *relayManager) list(w http.ResponseWriter, r *http.Request) {
 		respond(w, 200, object{"relays": options, "legacy": target.Legacy})
 		return
 	}
-	ip := target.Host
+	host := target.Host
+	if !relayHost(host) {
+		host = ""
+	}
+	ip := host
 	if !relayIPv4(ip) {
 		ip = ""
 	}
-	respond(w, 200, object{"relays": list, "targetIP": ip, "targetPort": target.Port})
+	respond(w, 200, object{"relays": list, "targetHost": host, "targetIP": ip, "targetPort": target.Port})
 }
 
 func relayDecode(w http.ResponseWriter, r *http.Request, dest any) bool {
@@ -174,13 +178,26 @@ func (m *relayManager) change(ctx context.Context, action, id string, input rela
 			SSHHost: strings.ToLower(strings.TrimSpace(input.SSHHost)), SSHPort: input.SSHPort,
 			Username: strings.TrimSpace(access.Username), Fingerprint: input.Fingerprint,
 			Endpoint: strings.ToLower(strings.TrimSpace(input.Endpoint)),
-			TargetIP: strings.TrimSpace(input.TargetIP), TargetPort: target.Port, State: "pending",
+			TargetIP: strings.ToLower(strings.TrimSpace(input.TargetIP)), TargetPort: target.Port, State: "pending",
 		}
 		if input.Port != nil {
 			if !validRelayPort(*input.Port) {
 				return nil, "relay_invalid"
 			}
 			entry.Port = *input.Port
+		}
+		// Pin the destination once. Checks, retries and removal must refer to
+		// the original DNAT rule even if the DNS records subsequently change.
+		if !relayIPv4(entry.TargetIP) {
+			entry.TargetHost = strings.TrimSuffix(entry.TargetIP, ".")
+			if !relayHost(entry.TargetHost) || relayIPv4(entry.TargetHost) {
+				return nil, "relay_invalid"
+			}
+			ip, ok := lookupRelayIPv4(ctx, entry.TargetHost, m.lookup)
+			if !ok {
+				return nil, "relay_target_dns"
+			}
+			entry.TargetIP = ip
 		}
 		if !entry.valid() {
 			return nil, "relay_invalid"

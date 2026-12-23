@@ -10,9 +10,9 @@
       case 'invalid_certificate': return tr('Выберите сертификат в формате PEM.','Choose a PEM certificate.');
       case 'invalid_key': return tr('Нужен закрытый ключ в формате PEM без пароля.','Use an unencrypted PEM private key.');
       case 'key_mismatch': return tr('Закрытый ключ не соответствует сертификату.','The private key does not match the certificate.');
-      case 'invalid_chain': return tr('Не удалось прочитать цепочку сертификатов. Проверьте формат PEM.','Could not read the certificate chain. Check the PEM format.');
+      case 'invalid_chain': return tr('Не удалось прочитать файл сертификата. Проверьте формат PEM и порядок сертификатов.','Could not read the certificate file. Check the PEM format and certificate order.');
       case 'invalid_dates': return tr('Сертификат просрочен или ещё не вступил в силу.','The certificate has expired or is not yet valid.');
-      case 'too_large': return tr('Допустимый размер цепочки — 128 КиБ, ключа — 32 КиБ.','The chain must fit within 128 KiB and the key within 32 KiB.');
+      case 'too_large': return tr('Размер файла сертификата — до 128 КиБ, закрытого ключа — до 32 КиБ.','The certificate file must fit within 128 KiB and the private key within 32 KiB.');
       case 'busy': return tr('Сервер занят. Повторите попытку позже.','The server is busy. Try again later.');
       case 'unavailable': return tr('Управление сертификатом недоступно.','Certificate management is unavailable.');
       case 'apply_failed': return tr('Не удалось применить изменения. Восстановлен прежний режим.','The change failed. The previous mode was restored.');
@@ -147,10 +147,10 @@
       if (dialog.open || signal.aborted || saving || pending || !host || (restore && !manual)) return;
       const title = restore ? tr('Вернуть автоматический режим?','Switch back to automatic mode?') : upload.querySelector('span').textContent;
       const fields = restore ? '' : `
-        <div class="help">${tr('Оба файла в формате PEM. В начале цепочки — сертификат сервера. Ключ без пароля.',
-          'Use PEM files. Put the server certificate first in the chain and use an unencrypted private key.')}</div>
+        <div class="help">${tr('Оба файла должны быть в формате PEM. Если есть промежуточные сертификаты, добавьте их в тот же файл после сертификата сервера. Закрытый ключ должен быть без пароля.',
+          'Use PEM files. Include any intermediate certificates after the server certificate in the same file. Use a private key without a password.')}</div>
         <div id="certificate-files">
-          ${fileField('certificate-file', tr('Цепочка сертификатов','Certificate chain'), '.crt,.pem,.cer', 128)}
+          ${fileField('certificate-file', tr('Сертификат сервера','Server certificate'), '.crt,.pem,.cer', 128)}
           ${fileField('private-key-file', tr('Закрытый ключ','Private key'), '.key,.pem', 32)}
         </div>`;
       const warning = restore

@@ -24,6 +24,7 @@
       case 'relay_busy': return tr('Другая операция с Relay ещё выполняется. Повторите позже.','Another relay operation is running. Try again later.');
       case 'relay_storage': return tr('Ошибка хранилища Relay. Проверьте состояние перед повтором.','Relay storage error. Check the relay status before retrying.');
       case 'relay_target_changed': return tr('Параметры VPN-сервера изменились. Обновите страницу.','The VPN server settings changed. Reload the page.');
+      case 'relay_target_dns': return tr('У домена VPN-сервера нет подходящей A-записи. Проверьте DNS или введите IPv4.','The VPN server domain has no usable A record. Check DNS or enter an IPv4 address.');
       case 'relay_unavailable': return tr('Управление Relay недоступно.','Relay management unavailable.');
       case 'relay_limit': return tr('Можно добавить не более 32 точек Relay.','You can add up to 32 relays.');
       case 'relay_unsupported': return tr('Система на сервере Relay не поддерживается.','The relay operating system is unsupported.');
@@ -92,6 +93,14 @@
     return host.length <= 253 && host.split('.').every(p => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(p));
   }
 
+  function validTarget(host) {
+    if (validIPv4(host)) return true;
+    if (host.length > 253) return false;
+    const domain = host.toLowerCase().replace(/\.$/, '');
+    const dot = domain.lastIndexOf('.');
+    return dot > 0 && /[a-z]/.test(domain.slice(dot + 1)) && !domain.endsWith('.localhost') && validHost(domain);
+  }
+
   function settings(form, targetPort) {
     const values = new FormData(form);
     const text = name => values.get(name).trim();
@@ -107,7 +116,7 @@
     const endpoint = text('endpoint') || sshHost, targetIP = text('targetIP');
     if (!name) throw new Error(tr('Укажите название Relay.','Enter a relay name.'));
     if (!validHost(sshHost) || !validHost(endpoint)) throw new Error(tr('Введите IPv4 или домен без схемы и порта.','Enter an IPv4 address or domain without a scheme or port.'));
-    if (!validIPv4(targetIP)) throw new Error(tr('Введите IPv4 VPN-сервера, доступный с Relay.','Enter the VPN server IPv4 address reachable from the relay.'));
+    if (!validTarget(targetIP)) throw new Error(tr('Введите IPv4 или домен VPN-сервера без схемы и порта.','Enter the VPN server IPv4 address or domain without a scheme or port.'));
     const relay = {name,sshHost,sshPort:port('sshPort'),endpoint,targetIP,targetPort};
     if (text('port')) relay.port = port('port');
     return relay;
@@ -132,10 +141,10 @@
         <small id="relay-port-help" class="help">${tr('Оставьте порт пустым для выбора случайного свободного порта из диапазона 30000–49999.','Leave the port blank to select a random free port from 30000–49999.')}</small>
       </div>
       <div class="relay-pair">
-        <div class="field"><label for="relay-targetIP">${tr('IPv4 VPN-сервера','VPN server IPv4')}</label>
-          <sakuga-input id="relay-targetIP" name="targetIP" maxlength="15" value="${esc(defaults.targetIP)}" aria-describedby="relay-target-help" required></sakuga-input></div>
+        <div class="field"><label for="relay-targetIP">${tr('Адрес VPN-сервера','VPN server address')}</label>
+          <sakuga-input id="relay-targetIP" name="targetIP" maxlength="253" value="${esc(defaults.targetIP)}" spellcheck="false" autocapitalize="none" aria-describedby="relay-target-help" required></sakuga-input></div>
         <div class="field"><span class="field-label">${tr('Порт AWG','AWG port')}</span><strong class="relay-port">${esc(defaults.targetPort)}</strong></div>
-        <small id="relay-target-help" class="help">${tr('Адрес, доступный с Relay. Подойдёт и частный IPv4.','Use an address reachable from the relay. A private IPv4 address is fine.')}</small>
+        <small id="relay-target-help" class="help">${tr('IPv4 или домен, доступный с Relay. При установке панель определит и сохранит IPv4 домена для пересылки.','Use an IPv4 address or domain reachable from the relay. At installation, the panel resolves and saves the domain’s IPv4 address for forwarding.')}</small>
       </div>
     </div><div class="help relay-progress" role="status"></div>`;
   }
@@ -188,7 +197,9 @@
   }
 
   function route(relay, esc) {
-    return `<span>${esc(relay.endpoint)}:${esc(relay.port || autoPort())}</span> <b>→</b> <span>${esc(relay.targetIP)}:${esc(relay.targetPort)}</span>`;
+    const target = `${esc(relay.targetHost || relay.targetIP)}:${esc(relay.targetPort)}`;
+    const resolvedIP = relay.targetHost ? ` (${esc(relay.targetIP)})` : '';
+    return `<span>${esc(relay.endpoint)}:${esc(relay.port || autoPort())}</span> <b>→</b> <span>${target}${resolvedIP}</span>`;
   }
 
   function authorization(ctx, dialog, relay, action, label, send, back) {
@@ -436,7 +447,7 @@
       if (relay) authorize(button.dataset.relay, relay);
     });
     add.addEventListener('click', () => {
-      if (!dialog.open && !busy && !signal.aborted) setup({targetIP:data.targetIP,targetPort:data.targetPort});
+      if (!dialog.open && !busy && !signal.aborted) setup({targetIP:data.targetHost || data.targetIP,targetPort:data.targetPort});
     });
     retry.addEventListener('click',load);
     load();

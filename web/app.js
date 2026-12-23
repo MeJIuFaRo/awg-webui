@@ -1112,7 +1112,7 @@ function renderDNSContent(){
   const title=isLists?tr('Списки блокировки','Blocklists'):tr('Маршруты DNS','DNS routes');
   root.setAttribute('aria-label',title);
   root.innerHTML=`<div class="panel-head">
-    <div><h2>${title}</h2><p>${isLists?tr('Источники доменов, которые следует блокировать','Sources of domains to block'):tr('Резолверы для отдельных доменов','Resolvers for specific domains')}</p></div>
+    <div><h2>${title}</h2><p>${isLists?tr('Источники рекламных доменов, которые следует блокировать','Sources of advertising domains to block'):tr('Резолверы для отдельных доменов','Resolvers for specific domains')}</p></div>
     <div class="head-actions">${isLists?`
       <sakuga-toast id="dns-refresh" class="dns-action"><button type="button" class="button secondary" data-action="refresh-all" title="${tr('Обновить все списки по URL','Refresh all blocklists loaded from a URL')}">${icon('refresh')} <span>${tr('Обновить','Refresh')}</span></button></sakuga-toast>`:`
       <button type="button" class="button secondary" data-action="import-rules" title="${tr('Импортировать маршруты из файла или по URL','Import routes from a file or URL')}">${icon('download')} ${tr('Импорт','Import')}</button>`}

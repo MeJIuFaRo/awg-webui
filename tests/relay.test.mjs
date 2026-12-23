@@ -53,7 +53,7 @@ function controls(form, markup) {
   return names;
 }
 
-async function panel({english=false,admin=true,protocol='https:',entries=[]}={}) {
+async function panel({english=false,admin=true,protocol='https:',entries=[],vpn=target}={}) {
   const page = new AbortController(), window = new EventTarget(), dialog = new Element();
   const view = new Element(), root = view.querySelector('#relay-settings'), list = root.querySelector('#relay-list');
   const calls = [], notices = [], replies = [];
@@ -70,7 +70,7 @@ async function panel({english=false,admin=true,protocol='https:',entries=[]}={})
     toast:(message,error)=>notices.push({message,error}),
     async api(path,method,body) {
       calls.push({path,method,body:structuredClone(body)});
-      if (method === 'GET') return {...target,relays:rows};
+      if (method === 'GET') return {...vpn,relays:rows};
       const response = replies.shift();
       if (response instanceof Error) throw response;
       return response;
@@ -125,6 +125,8 @@ test('only administrators on HTTPS load relay details, unknown errors are never 
   assert.match(http.relays.error('relay_ssh_auth'),/sign-in failed/);
   assert.match(moderator.relays.error('relay_no_free_port'),/нет свободных UDP-портов.*30000–49999/);
   assert.match(http.relays.error('relay_no_free_port'),/No free UDP ports.*30000–49999/);
+  assert.match(moderator.relays.error('relay_target_dns'),/нет подходящей A-записи/);
+  assert.match(http.relays.error('relay_target_dns'),/no usable A record/);
   assert.doesNotMatch(moderator.relays.error('unexpected secret text'),/secret/);
 });
 
@@ -166,9 +168,40 @@ test('new relay leaves the UDP port automatic and displays the port assigned by 
   }});
   assert.equal(ui.calls.at(-1).method,'GET');
   assert.match(ui.list.innerHTML,/public\.example:41023/);
+  assert.match(ui.list.innerHTML,/10\.0\.0\.8:51111<\/span>/);
   assert.deepEqual(ui.notices,[{message:'Entry · Relay установлен · UDP 41023',error:false}]);
   assert.doesNotMatch(ui.list.innerHTML,/ pass |data-relay="forget"/);
   assert.equal(ui.dialog.open,false);
+});
+
+test('new relay uses the supplied VPN hostname by default and shows the submitted name and resolved IPv4', async () => {
+  const ui = await panel({vpn:{...target,targetHost:'vpn.example'}});
+  ui.add();
+  assert.equal(ui.fields.targetIP.value,'vpn.example');
+  assert.match(ui.dialog.innerHTML,/<label for="relay-targetIP">Адрес VPN-сервера<\/label>/);
+  assert.match(ui.dialog.innerHTML,/<sakuga-input id="relay-targetIP"[^>]+maxlength="253"[^>]+required>/);
+  assert.match(ui.dialog.innerHTML,/определит и сохранит IPv4 домена для пересылки/);
+  ui.fields.name.value = 'Entry';
+  ui.fields.sshHost.value = 'entry.example';
+  const submittedHost = ['A'.repeat(63),'b'.repeat(63),'c'.repeat(63),'d'.repeat(60),''].join('.');
+  assert.equal(submittedHost.length,253);
+  ui.fields.targetIP.value = submittedHost;
+  ui.replies.push({fingerprint});
+  await ui.submit();
+  assert.ok(ui.dialog.innerHTML.includes(`${submittedHost}:51111</span>`));
+  assert.doesNotMatch(ui.dialog.innerHTML,/10\.0\.0\.8/);
+  ui.verify();
+  ui.fields.password.value = 'test';
+  const saved = {...relay,targetHost:submittedHost.slice(0,-1).toLowerCase()};
+  ui.rows = [saved];
+  ui.replies.push({relay:saved});
+  await ui.submit();
+  assert.equal(ui.calls[2].body.targetIP,submittedHost);
+  assert.ok(!Object.hasOwn(ui.calls[2].body,'targetHost'));
+  const savedTarget = `${saved.targetHost}:51111 (10.0.0.8)`;
+  assert.ok(ui.list.innerHTML.includes(savedTarget));
+  ui.open('check');
+  assert.ok(ui.dialog.innerHTML.includes(savedTarget));
 });
 
 test('manual UDP ports can use the full range and reject zero', async () => {
@@ -177,6 +210,7 @@ test('manual UDP ports can use the full range and reject zero', async () => {
   ui.fields.name.value = 'Entry';
   ui.fields.sshHost.value = 'entry.example';
   assert.match(ui.dialog.innerHTML,/<label for="relay-sshHost">Relay SSH server<\/label>/);
+  assert.match(ui.dialog.innerHTML,/<label for="relay-targetIP">VPN server address<\/label>/);
   assert.match(ui.dialog.innerHTML,/<sakuga-input id="relay-port"[^>]+placeholder="Auto"/);
   ui.fields.port.value = '0';
   await assert.rejects(ui.submit(),/Enter a port between 1 and 65535/);
@@ -220,8 +254,11 @@ test('reject invalid inputs and malformed or stale fingerprint responses before 
   ui.fields.sshHost.value = 'https://entry.example';
   await assert.rejects(ui.submit(),/IPv4/);
   ui.fields.sshHost.value = 'entry.example';
-  ui.fields.targetIP.value = '10.0.0.256';
-  await assert.rejects(ui.submit(),/IPv4/);
+  const tooLongHost = ['a'.repeat(63),'b'.repeat(63),'c'.repeat(63),'d'.repeat(62)].join('.');
+  for (const address of ['', '10.0.0.256', 'vpn', 'vpn.123', 'vpn.LOCALHOST.', 'https://vpn.example', 'vpn.example:51111', tooLongHost]) {
+    ui.fields.targetIP.value = address;
+    await assert.rejects(ui.submit(),/IPv4 или домен VPN-сервера/);
+  }
   ui.fields.targetIP.value = target.targetIP;
   ui.fields.sshPort.value = '65536';
   await assert.rejects(ui.submit(),/65535/);
