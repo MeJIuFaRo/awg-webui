@@ -35,9 +35,34 @@ sakuga-checkbox::part(tick) {width:19px;height:19px}
 .form-actions sakuga-button[variant=secondary] {--sk-alt-line:var(--line)}
 .form-actions sakuga-button[type=submit] {--sk-card:var(--ink);--sk-ink:var(--surface);--sk-btn-line:var(--ink)}
 .form-actions sakuga-button.danger {--sk-card:#a63d50;--sk-ink:#fff;--sk-btn-line:#a63d50}
+
+/* Administrator sign-in recommendations. */
+.login-tips {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:18px;
+  padding-bottom:18px;
+  border-bottom:1px solid var(--line);
+}
+.login-tips section {display:grid;grid-template-columns:36px minmax(0,1fr);gap:13px}
+.login-tips .tip-icon {
+  display:grid;place-items:center;
+  width:36px;height:36px;border-radius:11px;
+  background:var(--purple-soft);color:var(--purple);
+}
+.login-tips section+section .tip-icon {background:var(--green-soft);color:var(--green)}
+.login-tips svg {width:19px;height:19px}
+.login-tips h3 {margin:0 0 4px;font:800 15px/1.35 var(--font-heading)}
+.login-tips p {
+  margin:0;color:color-mix(in srgb,var(--ink) 75%,var(--muted));
+  font:500 13px/1.55 var(--font-body);
+}
+.login-tips ~ .form-error:empty {display:none}
+.login-tips ~ .form-actions {margin-top:3px}
 @container awg-ui (max-width:600px){
   .form-actions sakuga-button {flex:1 1 98px}
   .form-actions sakuga-button::part(button) {padding-inline:7px}
+  .login-tips ~ .form-actions sakuga-button[type=submit] {flex-grow:2;flex-basis:150px}
 }
 @media (prefers-reduced-motion:reduce) {
   sakuga-input::part(input),sakuga-checkbox::part(box){transform:none!important}
