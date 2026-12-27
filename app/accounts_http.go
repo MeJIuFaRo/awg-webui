@@ -223,14 +223,20 @@ func (s *webServer) login(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: cookieName, Value: key, Path: "/", HttpOnly: true, Secure: true, SameSite: http.SameSiteStrictMode, MaxAge: 28800})
 	respond(w, 200, struct {
 		sessionIdentity
-		OK bool `json:"ok"`
-	}{sessionIdentity{a.public(), b.Languages[a.ID]}, true})
+		OK              bool `json:"ok"`
+		LoginTipsHidden bool `json:"loginTipsHidden,omitempty"`
+	}{
+		sessionIdentity: sessionIdentity{a.public(), b.Languages[a.ID]},
+		OK:              true,
+		LoginTipsHidden: a.Role == administrator && b.LoginTipsHidden[a.ID],
+	})
 }
 
 func (s *webServer) registerAccounts(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/login", s.login)
 	mux.HandleFunc("GET /api/v1/session", func(w http.ResponseWriter, r *http.Request) { respond(w, 200, currentAccount(r).sessionIdentity) })
 	mux.HandleFunc("PUT /api/v1/language", s.changeLanguage)
+	mux.HandleFunc("PUT /api/v1/login-tips", s.changeLoginTips)
 	mux.HandleFunc("GET /api/v1/accounts", func(w http.ResponseWriter, r *http.Request) {
 		b, err := loadAccounts(s.authDir)
 		if err != nil {
@@ -242,6 +248,40 @@ func (s *webServer) registerAccounts(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/accounts", s.createAccount)
 	mux.HandleFunc("PUT /api/v1/accounts/{id}/password", s.changePassword)
 	mux.HandleFunc("PUT /api/v1/password", s.changePassword)
+}
+
+func (s *webServer) changeLoginTips(w http.ResponseWriter, r *http.Request) {
+	var input struct {
+		Hidden *bool `json:"hidden"`
+	}
+	if !decode(w, r, &input) {
+		return
+	}
+	if input.Hidden == nil {
+		failure(w, 400, "Проверьте поля запроса")
+		return
+	}
+	id := currentAccount(r).ID
+	if expected := r.Header.Values("X-AWG-Account"); len(expected) != 1 || expected[0] != id {
+		failure(w, 409, "Войдите заново")
+		return
+	}
+	if s.editAccounts(w, r, func(b *accountBook) bool {
+		if !s.liveAdministrator(w, r) {
+			return false
+		}
+		if *input.Hidden {
+			if b.LoginTipsHidden == nil {
+				b.LoginTipsHidden = make(map[string]bool)
+			}
+			b.LoginTipsHidden[id] = true
+		} else {
+			delete(b.LoginTipsHidden, id)
+		}
+		return true
+	}) {
+		respond(w, 200, input)
+	}
 }
 
 func (s *webServer) editCredentials(w http.ResponseWriter, r *http.Request, fn func(*accountBook) bool) bool {

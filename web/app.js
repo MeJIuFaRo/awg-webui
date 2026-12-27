@@ -138,7 +138,7 @@ function localizedError(describe) {
 async function api(path,method='GET',body,scope){
   if (!isAdmin() && (path.startsWith('/dns') || path.startsWith('/backup') || path.startsWith('/accounts') ||
       path.startsWith('/settings/') || path.startsWith('/time/') || path.startsWith('/updates') || path.startsWith('/relays') ||
-      path === '/restart' || (path === '/warp' && method !== 'GET'))) {
+      path === '/restart' || path === '/login-tips' || (path === '/warp' && method !== 'GET'))) {
     throw new Error(tr('Недостаточно прав','Insufficient permissions'));
   }
   const signal = scope ? AbortSignal.any([requests.signal,scope]) : requests.signal;
@@ -148,7 +148,7 @@ async function api(path,method='GET',body,scope){
     Object.assign(options,{mode:'same-origin',redirect:'error',cache:'no-store'});
   }
   if(method!=='GET'){options.headers['X-AWG']='1';options.headers['Content-Type']='application/json';options.body=JSON.stringify(body??{});}
-  if(path==='/language')options.headers['X-AWG-Account']=state.account.id;
+  if(path==='/language' || path==='/login-tips')options.headers['X-AWG-Account']=state.account.id;
   let response;
   try{response=await fetch(`/api/v1${path}`,options);}catch{signal.throwIfAborted();throw localizedError(()=>tr('Нет связи с сервером','Unable to reach the server'));}
   let data={};try{data=await response.json();}catch{}
@@ -284,10 +284,54 @@ function showLogin(describe,passwordChanged=false){
       form.password.value='';
       sessionChannel?.postMessage('changed');
       await start(account);
+      showLoginTips(account);
     }catch(err){
       if(form.isConnected){error.describe=err.describe;error.textContent=err.message;motion.result(error,true);}
     }finally{button.disabled=false;}
   });
+}
+// Only an explicit sign-in reaches this point. Restoring a session in this
+// or another tab must not open another dialog.
+function showLoginTips(account) {
+  if (state.account!==account || !isAdmin() || account.loginTipsHidden || modal.open) return;
+  const updateDialog=$('#update-dialog');
+  if (updateDialog.open) {
+    updateDialog.addEventListener('close',()=>showLoginTips(account),{once:true,signal:requests.signal});
+    return;
+  }
+  showModal(tr('Рекомендации по подключению','Connection tips'),'',`
+    <div class="login-tips">
+      <section>
+        <span class="tip-icon">${icon('shield')}</span>
+        <div><h3>Cloudflare WARP</h3>
+          <p>${tr('Настоятельно рекомендуем включить WARP в настройках. Когда трафик идёт через WARP, сайты видят IP-адрес Cloudflare вместо IP-адреса вашего сервера.',
+            'We strongly recommend enabling WARP in Settings. For traffic routed through WARP, websites see a Cloudflare IP address instead of your server’s IP address.')}</p>
+        </div>
+      </section>
+      <section>
+        <span class="tip-icon">${icon('globe')}</span>
+        <div><h3>Relay · Amnezia Cascade</h3>
+          <p>${tr('Для более надёжного подключения к серверу рекомендуем добавить Relay в настройках и выбрать его в профиле клиента. Лучше разместить Relay в стране, из которой подключается большинство пользователей.',
+            'For a more reliable connection to your server, add a relay in Settings and select it in the client’s connection profile. Choose a relay server in the country most of your users connect from.')}</p>
+        </div>
+      </section>
+    </div>
+    <sakuga-checkbox class="checkbox-label" name="hideLoginTips">${tr('Больше не показывать','Don’t show again')}</sakuga-checkbox>`,
+    ()=>{location.hash='settings';},tr('Открыть настройки','Open settings'),false,tr('Понятно','Got it'));
+
+  const checkbox=$('[name=hideLoginTips]',modal);
+  // Both buttons, the close icon and Escape honour the same choice.
+  modal.addEventListener('close',async()=>{
+    if (!checkbox.checked || state.account!==account || !isAdmin()) return;
+    try {
+      const saved=await api('/login-tips','PUT',{hidden:true},AbortSignal.timeout(10000));
+      if (saved.hidden!==true) throw new Error();
+      account.loginTipsHidden=true;
+    } catch {
+      if (state.account===account) toast(tr('Не удалось сохранить выбор. При следующем входе рекомендации появятся снова.',
+        'Could not save your preference. You’ll see these tips the next time you sign in.'),true);
+    }
+  },{once:true,signal:requests.signal});
 }
 async function start(account){
   $('#loading').hidden=false;$('#login').hidden=true;
@@ -670,10 +714,10 @@ function syncPeerSwitches(root,c) {
   }
 }
 
-function showModal(title,description,content,onSubmit,submit=tr('Сохранить','Save'),danger=false){
+function showModal(title,description,content,onSubmit,submit=tr('Сохранить','Save'),danger=false,secondary=tr('Отмена','Cancel')){
   profile=null;
   modal.classList.remove('profile-modal','profile-zoom');
-  modal.innerHTML=`<div class="modal-inner"><div class="modal-head"><div><h2 id="modal-title">${esc(title)}</h2>${description?`<p>${esc(description)}</p>`:''}</div><button class="icon-button" type="button" data-action="close-modal" aria-label="${tr('Закрыть','Close')}">${icon('close')}</button></div><form id="modal-form" class="form-grid">${content}<div class="form-error" id="modal-error" role="alert"></div><div class="form-actions"><sakuga-button type="button" variant="secondary" data-action="close-modal">${tr('Отмена','Cancel')}</sakuga-button>${submit?`<sakuga-button type="submit" class="${danger?'danger':''}">${esc(submit)}</sakuga-button>`:''}</div></form></div>`;
+  modal.innerHTML=`<div class="modal-inner"><div class="modal-head"><div><h2 id="modal-title">${esc(title)}</h2>${description?`<p>${esc(description)}</p>`:''}</div><button class="icon-button" type="button" data-action="close-modal" aria-label="${tr('Закрыть','Close')}">${icon('close')}</button></div><form id="modal-form" class="form-grid">${content}<div class="form-error" id="modal-error" role="alert"></div><div class="form-actions"><sakuga-button type="button" variant="secondary" data-action="close-modal">${esc(secondary)}</sakuga-button>${submit?`<sakuga-button type="submit" class="${danger?'danger':''}">${esc(submit)}</sakuga-button>`:''}</div></form></div>`;
   AWGFields.bind(modal);
   if(!modal.open)modal.showModal();motion.openDialog();const form=$('#modal-form',modal);form.addEventListener('submit',async e=>{e.preventDefault();const button=$('[type=submit]',form),err=$('.form-error',form);if(!button||button.disabled||!form.isConnected)return;button.disabled=true;err.textContent='';try{const result=await onSubmit(form);if(result!==false&&modal.open&&form.isConnected)modal.close();}catch(ex){err.textContent=ex.message;motion.result(err,true);}finally{button.disabled=false;}});
 }

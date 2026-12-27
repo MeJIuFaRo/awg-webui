@@ -196,6 +196,107 @@ type unreadableAccountProxyBody struct{}
 
 func (unreadableAccountProxyBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
 
+func TestLoginTipsPerAdministrator(t *testing.T) {
+	const path = "/api/v1/login-tips"
+	const password = accountHTTPLegacyPassword
+	dir := seedLegacyHTTPAccount(t, password)
+	server := newWebServer(dir)
+	guest := accountHTTPClient{handler: server.handler()}
+	admin, owner := guest.login(t, "admin", password, administrator)
+	second := admin.create(t, "second", password, administrator)
+	reader := admin.create(t, "reader", password, moderator)
+	mod, _ := guest.login(t, reader.Username, password, moderator)
+	other, _ := guest.login(t, second.Username, password, administrator)
+	hide := object{"hidden": true}
+	for _, tc := range []struct {
+		name   string
+		client accountHTTPClient
+		id     string
+		body   any
+		status int
+	}{
+		{"anonymous", guest, owner.ID, hide, 401},
+		{"moderator", mod, reader.ID, hide, 403},
+		{"missing account", admin, "", hide, 409},
+		{"account switched in another tab", other, owner.ID, hide, 409},
+		{"missing hidden", admin, owner.ID, object{}, 400},
+		{"null hidden", admin, owner.ID, object{"hidden": nil}, 400},
+		{"non-boolean hidden", admin, owner.ID, object{"hidden": "true"}, 400},
+		{"foreign ID in body", admin, owner.ID, object{"hidden": true, "id": second.ID}, 400},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := tc.client.request(t, http.MethodPut, path, tc.body)
+			if tc.id != "" {
+				r.Header.Set("X-AWG-Account", tc.id)
+			}
+			requireAccountHTTPStatus(t, r, tc.client.serve(r), tc.status)
+		})
+	}
+	setHidden := func(client accountHTTPClient, id string, hidden bool) {
+		t.Helper()
+		r := client.request(t, http.MethodPut, path, object{"hidden": hidden})
+		r.Header.Set("X-AWG-Account", id)
+		w := client.serve(r)
+		requireAccountHTTPStatus(t, r, w, http.StatusOK)
+		var got struct {
+			Hidden *bool `json:"hidden"`
+		}
+		decodeAccountHTTPResponse(t, w, &got)
+		if got.Hidden == nil || *got.Hidden != hidden {
+			t.Fatalf("expected hidden=%t", hidden)
+		}
+	}
+	checkHiddenLogin := func(client accountHTTPClient, want accountHTTPIdentity) {
+		t.Helper()
+		w := client.call(t, "POST", "/api/v1/login", object{"username": want.Username, "password": password}, 200)
+		var got struct {
+			accountHTTPIdentity
+			OK              bool `json:"ok"`
+			LoginTipsHidden bool `json:"loginTipsHidden"`
+		}
+		decodeAccountHTTPResponse(t, w, &got)
+		if !got.OK || got.accountHTTPIdentity != want || !got.LoginTipsHidden {
+			t.Fatalf("expected hidden tips for %s, got %+v", want.ID, got)
+		}
+	}
+	setHidden(admin, owner.ID, true)
+	admin.checkSession(t, owner)
+	admin.checkList(t, owner, second, reader)
+	checkHiddenLogin(guest, owner)
+	guest.login(t, second.Username, password, administrator)
+	setHidden(other, second.ID, true)
+	setHidden(admin, owner.ID, false)
+	guest.login(t, owner.Username, password, administrator)
+
+	// A portable account archive must neither contain nor reset local preferences.
+	raw, err := exportAccounts(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	book, err := parseAccountBackup(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.replaceAccounts(book, false); err != nil {
+		t.Fatal(err)
+	}
+	restarted := accountHTTPClient{handler: newWebServer(dir).handler()}
+	checkHiddenLogin(restarted, second)
+	restarted.login(t, owner.Username, password, administrator)
+}
+
+func TestLoginTipsRejectSessionRevokedDuringWrite(t *testing.T) {
+	guest := accountHTTPClient{handler: newWebServer(seedLegacyHTTPAccount(t, accountHTTPLegacyPassword)).handler()}
+	admin, owner := guest.login(t, "admin", accountHTTPLegacyPassword, administrator)
+	body := io.MultiReader(strings.NewReader(`{"hidden":true}`), onUpdateRead(func() {
+		admin.call(t, "POST", "/api/v1/logout", nil, http.StatusOK)
+	}))
+	r := admin.request(t, "PUT", "/api/v1/login-tips", body)
+	r.Header.Set("X-AWG-Account", owner.ID)
+	requireAccountHTTPStatus(t, r, admin.serve(r), http.StatusUnauthorized)
+	guest.login(t, owner.Username, accountHTTPLegacyPassword, administrator)
+}
+
 func TestAccountsHTTPFlow(t *testing.T) {
 	authDir := seedLegacyHTTPAccount(t, accountHTTPLegacyPassword)
 	anonymous := accountHTTPClient{handler: newWebServer(authDir).handler()}

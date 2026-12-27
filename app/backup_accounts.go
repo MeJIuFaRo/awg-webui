@@ -214,8 +214,9 @@ func (s *webServer) replaceAccounts(book *accountBook, rollback bool) error {
 		return err
 	}
 	next := *book
-	// Like time zones, panel languages are local to this installation.
+	// Like time zones, panel preferences are local to this installation.
 	next.Languages = current.Languages
+	next.LoginTipsHidden = current.LoginTipsHidden
 	next.Configured = current.Configured
 	next.ConfiguredUsername = current.ConfiguredUsername
 	if next.ConfiguredUsername == "" {
