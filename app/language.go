@@ -41,9 +41,8 @@ func (s *webServer) changeLanguage(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Only expose the two supported codes to the browser. Serve the original
-// file for English, including when a setting is missing or malformed.
-func panelIndex(path, configured string) http.HandlerFunc {
+// Only expose supported language codes and the validated build ID to the browser.
+func panelIndex(path, configured, uiBuild string) http.HandlerFunc {
 	lang := "en"
 	if strings.EqualFold(strings.TrimSpace(configured), "ru") {
 		lang = "ru"
@@ -56,6 +55,9 @@ func panelIndex(path, configured string) http.HandlerFunc {
 		}
 		if lang == "ru" {
 			page = bytes.Replace(page, []byte(`<html lang="en">`), []byte(`<html lang="ru">`), 1)
+		}
+		if uiBuild != "" {
+			page = bytes.Replace(page, []byte("<head>"), []byte(`<head><meta name="awg-ui-build" content="`+uiBuild+`">`), 1)
 		}
 		w.Header().Set("Content-Language", lang)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")

@@ -9,7 +9,7 @@ const view = $('#view'), modal = $('#modal');
 const motion = window.AWGMotion;
 const state = {account:null,status:null,dns:null,page:'overview',dnsTab:'lists',timer:null,search:'',busy:null,client:null};
 const {tr,locale} = window.AWGI18n;
-const updates = AWGUpdates.create({api,toast,reportError,when});
+const updates = AWGUpdates.create({api,toast,reportError,when,reload:()=>uiRefresh.installed()});
 const titles = {
   get overview(){return tr('Обзор','Overview');},
   get clients(){return tr('Клиенты','Clients');},
@@ -128,6 +128,28 @@ translateShell();
 const isAdmin = () => state.account?.role === 'administrator';
 const sessionChannel = 'BroadcastChannel' in window ? new BroadcastChannel('awg-session') : null;
 let requests = new AbortController();
+const uiRefresh = AWGRefresh.create({
+  signedIn:()=>!!state.status,
+  language:()=>AWGI18n.language,
+  dnsTab:()=>state.dnsTab,
+  editing:hasDraft,
+  busy:()=>locked || writes>0 || languagePreference?.saving || updates.installing ||
+    $('#update-dialog').open || $('awg-speed')?.running || $('#backup-export')?.disabled ||
+    $('#dns-sort')?.drag || $('#login-form [type=submit]')?.disabled,
+  notify:()=>toast(tr('Интерфейс обновится, когда вы завершите работу с формой.',
+    'The interface will refresh when you finish editing.'))
+});
+let restored=uiRefresh.restore;
+if(restored?.dnsTab==='rules' && location.hash==='#dns')state.dnsTab='rules';
+
+function hasDraft(){
+  if($('#native-admin-warning',modal) || $('.native-admin-result',modal))return false;
+  const login=$('#login-form');
+  if(login && (login.username.value || login.password.value))return true;
+  const tips=$('[name=hideLoginTips]',modal);
+  return !!((modal.open && (!tips || tips.checked)) || $('#dns-check-form')?.hasAttribute('data-edited') ||
+    $('#backup-file[data-selected]') || $('#restore-host')?.checked || $('#restore-accounts')?.checked);
+}
 
 function toast(message,error=false){updates.dismissNotice();const n=document.createElement('div');n.className=`toast${error?' error':''}`;n.textContent=message;$('#toasts').append(n);motion.notice(n,error);}
 function reportError(error){if(error.name!=='AbortError')toast(error.message,true);}
@@ -135,15 +157,23 @@ function reportError(error){if(error.name!=='AbortError')toast(error.message,tru
 function localizedError(describe) {
   return Object.assign(new Error(describe()), {describe});
 }
+let writes=0, locked=false;
 async function api(path,method='GET',body,scope){
+  if(locked && path!=='/login' && path!=='/logout')throw new DOMException('Locked','AbortError');
+  if(method!=='GET')writes++;
+  try {return await sendAPI(path,method,body,scope);}
+  finally {if(method!=='GET')writes--;}
+}
+async function sendAPI(path,method,body,scope){
   if (!isAdmin() && (path.startsWith('/dns') || path.startsWith('/backup') || path.startsWith('/accounts') ||
       path.startsWith('/settings/') || path.startsWith('/time/') || path.startsWith('/updates') || path.startsWith('/relays') ||
-      path === '/restart' || path === '/login-tips' || (path === '/warp' && method !== 'GET'))) {
+      path === '/restart' || path === '/login-tips' || path === '/native-admin' || (path === '/warp' && method !== 'GET'))) {
     throw new Error(tr('Недостаточно прав','Insufficient permissions'));
   }
   const signal = scope ? AbortSignal.any([requests.signal,scope]) : requests.signal;
+  const actor=state.account;
   const options={method,signal,credentials:'same-origin',headers:{Accept:'application/json'}};
-  if(path==='/settings/certificate' || path.startsWith('/relays')){
+  if(path==='/settings/certificate' || path==='/native-admin' || path.startsWith('/relays')){
     // A redirect must never forward SSH credentials or an uploaded private key.
     Object.assign(options,{mode:'same-origin',redirect:'error',cache:'no-store'});
   }
@@ -154,9 +184,14 @@ async function api(path,method='GET',body,scope){
   let data={};try{data=await response.json();}catch{}
   // A response (including a 401) from the previous login must never affect the new session.
   signal.throwIfAborted();
+  if(path!=='/login' && ((locked && path!=='/logout') || actor!==state.account))throw new DOMException('Stale session','AbortError');
+  if(path==='/login' || path==='/session' || path==='/status' || response.status===401){
+    uiRefresh.observe(response.headers.get('X-AWG-UI-Build') || data?.uiBuild);
+  }
   if(response.status===401&&path!=='/login'){
-    showLogin(state.account?()=>tr('Сессия завершена. Войдите снова.','Your session has ended. Sign in again.'):undefined);
-    signal.throwIfAborted();
+    if(path==='/logout')return; // An expired session already has no access.
+    sessionExpired();
+    throw new DOMException(tr('Войдите снова и повторите действие.','Sign in again and retry.'),'AbortError');
   }
   if(!response.ok){
     if(path==='/settings/certificate'){
@@ -228,7 +263,15 @@ function eventContext(){
     composeProject:state.status?.composeProject};
 }
 
-function clearSession(){
+function clearSession(keepPage=false){
+  AWGNativeAdmin.close();
+  locked=false;
+  const language=keepPage ? AWGI18n.language : restored?.language;
+  if(state.account && !keepPage){
+    history.replaceState(null,'','#overview');
+    state.dnsTab='lists';
+  }
+  restored=null;
   pageScope.abort();
   clearInterval(clockTimer);
   clockVersion++;
@@ -236,7 +279,6 @@ function clearSession(){
   requests.abort();
   updates.stop();
   requests = new AbortController();
-  if(state.account)history.replaceState(null,'','#overview');
   statusVersion++;
   warpVersion++;
   warpInfo = profile = null;
@@ -244,7 +286,6 @@ function clearSession(){
   state.account = state.busy = null;
   languagePreference=null;
   state.page = 'overview';
-  state.dnsTab = 'lists';
   state.client = null;
   state.search = '';
   view.replaceChildren();
@@ -254,10 +295,26 @@ function clearSession(){
   $('#app').hidden=$('#offline').hidden=true;
   for(const el of $$(adminLinks))el.hidden=true;
   for(const el of $$('#session-name,#session-role,#top-health,#nav-count,#toasts,#login'))el.replaceChildren();
-  applyLanguage('');
+  applyLanguage(language || '');
 }
-function showLogin(describe,passwordChanged=false){
-  clearSession();
+function sameUser(a,b){
+  return a.id===b.id && a.role===b.role && a.username===b.username;
+}
+function sessionExpired(){
+  if(locked)return;
+  if(state.account && state.status && uiRefresh.pending && hasDraft()){
+    showLogin(()=>tr('Панель обновлена. Войдите в ту же учётную запись, чтобы продолжить редактирование.',
+      'The panel was updated. Sign in to the same account to continue editing.'),{resumeDraft:true});
+    return;
+  }
+  showLogin(state.account?()=>tr('Сессия завершена. Войдите снова.','Your session has ended. Sign in again.'):undefined,
+    {keepPage:!!state.account});
+}
+function showLogin(describe,{passwordChanged=false,resumeDraft=false,keepPage=false}={}){
+  AWGNativeAdmin.close();
+  const prior=resumeDraft ? state.account : null;
+  if(resumeDraft)locked=true;
+  else clearSession(keepPage);
   $('#loading').hidden=true;$('#login').hidden=false;
   $('#login').innerHTML=`<div class="login-card">
     <div class="brand"><span class="brand-mark"><span></span><i></i></span><span class="brand-copy"><strong>AWG<span>.</span></strong><small>CONTROL PLANE</small></span></div>
@@ -269,6 +326,24 @@ function showLogin(describe,passwordChanged=false){
       <button class="button full" type="submit"><span></span> ${icon('chevron')}</button>
     </form>
   </div><div class="login-footer"><span>✳</span> &nbsp;<b></b></div>`;
+  if(resumeDraft){
+    // Keep an unfinished form only in the inert page, behind the sign-in
+    // dialog. Never re-send its contents or expose them to a different user.
+    const gate=document.createElement('dialog');
+    gate.id='draft-login';
+    gate.setAttribute('aria-labelledby','draft-title');
+    gate.append(...$('#login').childNodes);
+    $('h1',gate).id='draft-title';
+    const discard=document.createElement('button');
+    discard.className='text-link';
+    discard.type='button';
+    discard.textContent=tr('Выйти без сохранения','Discard changes and sign out');
+    discard.addEventListener('click',()=>discardDraft(gate,discard));
+    $('.login-card',gate).append(discard);
+    gate.addEventListener('cancel',e=>e.preventDefault());
+    $('#login').append(gate);
+    gate.showModal();
+  }
   $('#login-form').toggleAttribute('data-password-changed',passwordChanged);
   $('.form-error',$('#login-form')).describe=describe;
   translateLogin();
@@ -283,6 +358,15 @@ function showLogin(describe,passwordChanged=false){
       const account=await api('/login','POST',{username:form.username.value,password:form.password.value});
       form.password.value='';
       sessionChannel?.postMessage('changed');
+      if(prior && sameUser(prior,account)){
+        state.account=account;
+        locked=false;
+        $('#draft-login').close();
+        $('#login').replaceChildren();
+        $('#login').hidden=true;
+        return;
+      }
+      if(prior)clearSession();
       await start(account);
       showLoginTips(account);
     }catch(err){
@@ -339,6 +423,7 @@ async function start(account){
     account ??= await api('/session');
     if(!account.id || !account.username || !Object.hasOwn(roles,account.role))throw localizedError(()=>tr('Не удалось определить уровень доступа','Could not determine your access level'));
     state.account=account;
+    restored=null;
     bindLanguage(account);
     const {signal}=requests;
     const [status]=await Promise.all([api('/status'),refreshClock()]);
@@ -358,7 +443,26 @@ async function start(account){
   }catch(err){if(err.name!=='AbortError')showLogin(err.describe ?? (()=>err.message));}
 }
 // All tabs share the same cookie. Re-read the identity instead of trusting a message payload.
-function syncSession(){clearSession();start();}
+async function syncSession(){
+  if(locked)return;
+  const actor=state.account;
+  if(actor && hasDraft()){
+    try {
+      const current=await api('/session');
+      if(sameUser(actor,current))return;
+    } catch {
+      // An unavailable server cannot confirm who now owns the shared cookie.
+      // Lock the draft until sign-in rather than clearing it on a transient 502.
+      if(!locked && actor===state.account && hasDraft()){
+        showLogin(()=>tr('Не удалось проверить сеанс. Войдите снова, чтобы продолжить редактирование.',
+          'Could not verify the session. Sign in again to continue editing.'),{resumeDraft:true});
+      }
+    }
+    if(locked || actor!==state.account)return;
+  }
+  clearSession();
+  start();
+}
 sessionChannel?.addEventListener('message',async event=>{
   if(event.data!=='language')return syncSession();
   const preference=languagePreference;
@@ -401,7 +505,7 @@ async function poll() {
 }
 function updateChrome(){const s=state.status;if(!s)return;$('#nav-count').textContent=number((s.clients||[]).length);const h=$('#top-health');h.innerHTML=`<span class="status-dot ${s.healthy?'good':'bad'}"></span><span>${s.healthy?tr('Сервер работает','Server online'):tr('Нет соединения','Disconnected')}</span>`;}
 function navigate() {
-  if (!state.status) return;
+  if (!state.status || locked) return;
   pageScope.abort();
   pageScope=new AbortController();
   const [page, query] = location.hash.slice(1).split('?');
@@ -435,6 +539,7 @@ function render(){
   if(state.page==='backup' && isAdmin()){
     window.AWGBackup.render({
       view,head,icon,esc,showModal,toast,reportError,signal:requests.signal,
+      unauthorized(build){uiRefresh.observe(build);sessionExpired();},
       expire(){sessionChannel?.postMessage('changed');showLogin(()=>tr('Войдите в панель заново.','Please sign in again.'));},
       async onRestored(){state.dns=null;AWGTraffic.reset();await reloadStatus();}
     });
@@ -488,11 +593,29 @@ function peerBadge(c) {
     <i class="status-dot ${online(c)?'good':''}"></i>${statusText(c)}</span>`;
 }
 
+function adminProfileBadge(c) {
+  return c.adminProfile ? `<span class="peer-admin" title="${tr('Административный профиль AmneziaVPN','AmneziaVPN admin profile')}">admin</span>` : '';
+}
+
+function peerName(c) {
+  return `<span class="peer-name"><strong>${esc(c.name)}</strong><small>${esc(c.ip || '—')}</small>${adminProfileBadge(c)}</span>`;
+}
+
+function syncPeerName(container,c) {
+  const name = $('.peer-name',container);
+  if (!!$('.peer-admin',name) !== !!c.adminProfile) {
+    name.outerHTML = peerName(c);
+    return;
+  }
+  $('strong',name).textContent = c.name;
+  $('small',name).textContent = c.ip || '—';
+}
+
 function peerLink(c) {
   return `<div class="peer-row">
   <a class="peer-link" draggable="false" href="#clients?client=${encodeURIComponent(c.id)}" data-client="${esc(c.id)}">
     <span class="avatar" aria-hidden="true">${esc(initials(c.name))}</span>
-    <span class="peer-name"><strong>${esc(c.name)}</strong><small>${esc(c.ip || '—')}</small></span>
+    ${peerName(c)}
     ${peerBadge(c)}
     <span class="peer-volume"><span>${icon('arrow-down')}<span class="sr-only">${tr('Получено','Received')}</span><span class="peer-rx">${bytes(c.rx)}</span></span>
       <span>${icon('arrow-up')}<span class="sr-only">${tr('Отправлено','Sent')}</span><span class="peer-tx">${bytes(c.tx)}</span></span></span>
@@ -524,7 +647,7 @@ function openPeerMenu(trigger, keyboard) {
   menu.innerHTML = `
     <a class="peer-menu-title" href="#clients?client=${encodeURIComponent(c.id)}">
       <span class="avatar" aria-hidden="true"></span>
-      <span class="peer-name"><strong></strong><small></small></span>${icon('chevron')}
+      ${peerName(c)}${icon('chevron')}
     </a>
     ${peerAction(c.id,'profile','qr',tr('Профиль подключения','Connection profile'))}
     ${peerAction(c.id,'edit-client','edit',tr('Переименовать','Rename'))}
@@ -535,11 +658,11 @@ function openPeerMenu(trigger, keyboard) {
 }
 
 function syncPeerMenu(menu, c) {
+  $('[data-action="profile"]',menu).hidden=!!c.externalKey;
   menu.setAttribute('aria-label',tr('Действия · ','Actions · ')+c.name);
-  $('.peer-menu-title',menu).setAttribute('aria-label',tr('Открыть карточку · ','View client · ')+c.name);
+  $('.peer-menu-title',menu).setAttribute('aria-label',tr('Открыть карточку · ','View client · ')+c.name+(c.adminProfile?' · admin':''));
   $('.avatar',menu).textContent = initials(c.name);
-  $('.peer-name strong',menu).textContent = c.name;
-  $('.peer-name small',menu).textContent = c.ip || '—';
+  syncPeerName(menu,c);
   syncPeerSwitches(menu,c);
 }
 
@@ -592,7 +715,7 @@ function renderClients() {
 function renderClientRows() {
   const q = state.search.trim().toLocaleLowerCase(locale());
   const all = state.status.clients || [];
-  const filtered = all.filter(c => `${c.name} ${c.ip} ${c.endpointIp || ''}`.toLocaleLowerCase(locale()).includes(q));
+  const filtered = all.filter(c => `${c.name} ${c.ip} ${c.endpointIp || ''}${c.adminProfile?' admin':''}`.toLocaleLowerCase(locale()).includes(q));
   const found = `${number(filtered.length)} ${tr('из','of')} ${number(all.length)}`;
   if ($('#client-found').textContent !== found) $('#client-found').textContent = found;
   const root = $('#client-list');
@@ -607,8 +730,7 @@ function renderClientRows() {
       trigger.setAttribute('aria-label',tr('Действия · ','Actions · ')+c.name);
       if (menu.anchor === trigger) syncPeerMenu(menu,c);
       $('.avatar',link).textContent = initials(c.name);
-      $('.peer-name strong',link).textContent = c.name;
-      $('.peer-name small',link).textContent = c.ip || '—';
+      syncPeerName(link,c);
       const badge = $('.peer-badge',link);
       if (badge.textContent.trim() !== statusText(c)) badge.outerHTML = peerBadge(c);
       $('.peer-rx',link).textContent = bytes(c.rx);
@@ -658,6 +780,8 @@ function renderPeer() {
           <span class="sr-only" id="peer-feedback" role="status"></span>
         </section>
       </div>
+      <p class="notice" id="peer-external-key" hidden>${tr('Закрытый ключ остался в AmneziaVPN. Для выдачи нового профиля через панель обновите ключи. Прежний профиль перестанет работать.',
+        'The private key is in AmneziaVPN. Rotate keys to issue a new profile in this panel. The previous profile will stop working.')}</p>
       <div class="peer-actions">
         ${peerAction(c.id,'profile','qr',tr('Профиль подключения','Connection profile'))}
         ${peerAction(c.id,'edit-client','edit',tr('Переименовать','Rename'))}
@@ -689,8 +813,10 @@ function updateClientStats() {
     return;
   }
   $('.peer-title h1').textContent = c.name;
+  $('#peer-external-key').hidden=!c.externalKey;
+  $('#peer-detail [data-action="profile"]').hidden=!!c.externalKey;
   $('.peer-title .avatar').textContent = initials(c.name);
-  $('#peer-status').innerHTML = peerBadge(c);
+  $('#peer-status').innerHTML = peerBadge(c) + adminProfileBadge(c);
   $('#peer-ip').textContent = c.ip || '—';
   $('#peer-handshake').textContent = when(c.handshake);
   const endpoint = c.enabled && c.handshake && c.endpointIp;
@@ -765,6 +891,7 @@ let profile=null;
 async function showProfile(id, {newClient=false}={}) {
   const c=clientById(id);
   if(!c) return;
+  if(c.externalKey)return toast(tr('Закрытый ключ клиента хранится в AmneziaVPN','The client private key is in AmneziaVPN'),true);
   showModal(tr('Профиль подключения','Connection profile'),c.name,`<div class="notice">${tr('Получаем профиль…','Loading profile…')}</div>`,null,'');
   const pending=$('.notice',modal);
   try {
@@ -1087,6 +1214,10 @@ function renderDNS({keepQuery=false}={}){
     }
   }else $('#check-ip').value=(state.status.clients||[]).map(c=>String(c.ip||'').split('/')[0]).find(isIP)||'';
   AWGFields.bind(form);
+  const edited=()=>form.setAttribute('data-edited','');
+  form.addEventListener('input',edited);
+  form.addEventListener('change',edited);
+  if(query?.hasAttribute('data-edited'))edited();
   setupDNSClock();
   setupDNSMaintenance();
   $('#dns-check-form').addEventListener('submit',checkDNS);
@@ -1260,8 +1391,11 @@ async function checkDNS(e) {
   try {
     const ip=f.elements.ip.value.trim();
     if(!isIP(ip)) throw new Error(tr('Укажите корректный IP-адрес клиента','Enter a valid client IP address'));
-    const r=await api('/dns/check','POST',{ip,domain:f.elements.domain.value.trim(),type:f.elements.type.value});
+    const query={ip,domain:f.elements.domain.value.trim(),type:f.elements.type.value};
+    const r=await api('/dns/check','POST',query);
     if(!f.isConnected)return;
+    if(Object.entries(query).some(([key,value])=>f.elements[key].value.trim()!==value))return;
+    f.removeAttribute('data-edited');
     f.answer=r;
     out.innerHTML=dnsResult(r);
     const failed=r.rcode==='SERVFAIL';
@@ -1485,7 +1619,7 @@ function editPassword(account){
     if(own){
       await api('/password','PUT',{currentPassword:form.elements.currentPassword.value,password});
       sessionChannel?.postMessage('changed');
-      showLogin(undefined,true);
+      showLogin(undefined,{passwordChanged:true});
       $('#username').focus();
     }else{
       await api(`/accounts/${encodeURIComponent(account.id)}/password`,'PUT',{password});
@@ -1509,6 +1643,7 @@ function renderSettings({localize=false}={}){
       <awg-speed></awg-speed>
       <section class="card panel settings-card" id="warp-card"></section>
       ${isAdmin()?'<section class="card panel settings-card" id="relay-settings" aria-labelledby="relay-title"></section>':''}
+      ${isAdmin()?'<section class="card panel settings-card" id="native-admin-settings"></section>':''}
       <section class="card panel settings-card">
         <div class="panel-head"><div><h2>${tr('Параметры сети','Network settings')}</h2><p>${tr('Текущая конфигурация сервера','Current server configuration')}</p></div>${icon('globe')}</div>
         <div class="detail-list" id="network-settings"></div>
@@ -1548,6 +1683,7 @@ function renderSettings({localize=false}={}){
     $('[data-action="create-account"]').addEventListener('click',createAccount);
     AWGCertificate.mount({...eventContext(),refreshStatus:poll});
     AWGRelays.mount(eventContext());
+    AWGNativeAdmin.mount({...eventContext(),serverHost:state.status.host});
     loadAccounts();
   }
   mountWarp();
@@ -1585,6 +1721,20 @@ function restart(){
       toast(tr('Команда перезапуска отправлена','Restart command sent'));
       await poll();
     },tr('Перезапустить','Restart'));
+}
+async function discardDraft(gate,discard){
+  const submit=$('[type=submit]',gate),error=$('.form-error',gate);
+  if(submit.disabled || discard.disabled)return;
+  submit.disabled=discard.disabled=true;
+  try{
+    await api('/logout','POST',{},AbortSignal.timeout(10000));
+    sessionChannel?.postMessage('changed');
+    showLogin(undefined,{keepPage:true});
+  }catch(err){
+    if(!gate.isConnected)return;
+    error.describe=()=>tr('Не удалось завершить сеанс. Повторите выход.','Could not sign out. Please try again.');
+    error.textContent=error.describe();
+  }finally{submit.disabled=discard.disabled=false;}
 }
 async function logout(){
   try{

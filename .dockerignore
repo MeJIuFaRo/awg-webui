@@ -10,6 +10,7 @@
 !deploy/awg_log_linux.go
 !deploy/release.json
 !deploy/unbound.sh
+!deploy/native-awg.sh
 !docker-compose.yaml
 !scripts/panel_updater.py
 !scripts/updater_service.py

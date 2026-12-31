@@ -114,6 +114,26 @@ func (b backupServices) validate(ctx context.Context, a *configArchive) (vpnSumm
 }
 
 func (b backupServices) restore(ctx context.Context, s *webServer, a *configArchive, host, acceptWarp bool, accounts *accountBook) (resultErr error) {
+	guard, err := lockRestore(ctx, b.guardDir)
+	if err != nil {
+		return errors.New("не удалось приостановить сбор статистики для восстановления")
+	}
+	defer guard.Close()
+	defer func() {
+		if !b.pendingRestore() && !s.recoveryPending {
+			if err := b.resumeChanges(); err != nil {
+				resultErr = s.pauseForRecovery()
+			}
+		}
+	}()
+	// The mobile app writes directly over SSH. Freeze its agent before
+	// capturing the rollback snapshot, even if the web process later exits.
+	if err = b.markRestore(); err != nil {
+		return err
+	}
+	if err = b.nativeBarrier("freeze"); err != nil {
+		return err
+	}
 	old, err := b.capture(ctx, s.authDir)
 	if err != nil {
 		return errors.New("не удалось сохранить текущее состояние для отката")
@@ -126,18 +146,6 @@ func (b backupServices) restore(ctx context.Context, s *webServer, a *configArch
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	guard, err := lockRestore(ctx, b.guardDir)
-	if err != nil {
-		return errors.New("не удалось приостановить сбор статистики для восстановления")
-	}
-	defer guard.Close()
-	defer func() {
-		if !b.pendingRestore() {
-			if err := b.clearRestoreMarker(); err != nil {
-				resultErr = s.pauseForRecovery()
-			}
-		}
-	}()
 	if err = b.beginRestore(old, accounts != nil); err != nil {
 		if b.pendingRestore() {
 			return s.pauseForRecovery()

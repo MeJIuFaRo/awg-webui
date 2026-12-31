@@ -55,6 +55,15 @@ sakuga-pull-refresh {
 .peer-menu-switches .peer-setting b {font-size:10px}
 .peer-link>.avatar {width:39px;height:39px;border-radius:12px}
 .peer-name {display:grid;min-width:0;gap:5px}
+.peer-name:has(.peer-admin) {grid-template-columns:minmax(0,max-content) auto;align-items:center;column-gap:7px}
+.peer-name:has(.peer-admin) small {grid-column:1/-1}
+.peer-name .peer-admin {grid-column:2;grid-row:1}
+.peer-admin {
+  display:inline-flex;align-items:center;justify-self:start;white-space:nowrap;
+  padding:2px 6px;border-radius:6px;background:var(--purple-soft);
+  color:color-mix(in srgb,var(--purple),var(--ink) 20%);font:800 11px/1.35 var(--font-heading);
+}
+#peer-status {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .peer-name strong,.peer-name small {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .peer-name small,.peer-network dd,.peer-volume {font-variant-numeric:tabular-nums}
 .peer-name small {color:color-mix(in srgb,var(--muted),var(--ink) 22%);font-size:11px}
@@ -137,6 +146,9 @@ sakuga-pull-refresh {
   .peer-link {grid-template-columns:auto minmax(0,1fr) auto;padding:13px 6px 13px 10px;gap:6px 8px}
   .peer-link>svg {display:none}
   .peer-menu-trigger {width:44px;height:44px}
+  .peer-link .peer-name:has(.peer-admin) strong {grid-column:1/-1}
+  .peer-link .peer-name:has(.peer-admin) small {grid-column:1}
+  .peer-link .peer-name .peer-admin {grid-row:2;font-size:10px}
   .peer-badge {font-size:9px;padding:5px 8px}
   .peer-link>.avatar {width:32px;height:32px;font-size:11px}
   .peer-actions {display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}

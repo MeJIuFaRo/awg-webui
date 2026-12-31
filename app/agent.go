@@ -23,6 +23,7 @@ import (
 )
 
 type agent struct {
+	native       *nativeBridge
 	warp         warpManager
 	mu           sync.Mutex
 	restart      chan struct{}
@@ -318,9 +319,18 @@ func stopForRecovery() { time.Sleep(time.Second); os.Exit(1) }
 func (a *agent) handle(w http.ResponseWriter, r *http.Request) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.readNativeName()
 	list, e := a.s.all()
 	if e != nil {
 		failure(w, 500, "Ошибка чтения хранилища")
+		return
+	}
+	if r.URL.Path == "/api/v1/native-admin" {
+		if a.native == nil || a.native.dirty {
+			failure(w, 503, "Управление через AmneziaVPN недоступно")
+			return
+		}
+		respond(w, 200, object{"config": nativeAdminTemplate(a.c)})
 		return
 	}
 	if r.URL.Path == "/api/v1/status" {
@@ -357,6 +367,10 @@ func (a *agent) handle(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if strings.HasSuffix(r.URL.Path, "/profile") {
+		if p.ExternalKey {
+			failure(w, 409, "Закрытый ключ клиента хранится в AmneziaVPN")
+			return
+		}
 		cfg, code := profileConfig(a.c, r.Body)
 		if code != "" {
 			failure(w, 409, code)
@@ -425,6 +439,11 @@ func (a *agent) handle(w http.ResponseWriter, r *http.Request) {
 			failure(w, 503, "Не удалось применить изменения")
 			return
 		}
+	}
+	if peers, err := a.s.all(); err == nil {
+		a.publishNative(peers, false)
+	} else if a.native != nil {
+		a.native.dirty = true
 	}
 	// The matched pattern names the operation without including a peer ID.
 	loglevel.Infof("AWG peer operation %s", r.Pattern)
@@ -560,6 +579,23 @@ func (a *agent) serveDevice() error {
 	if e = syncPeers(c, k["private"], peers); e != nil {
 		return e
 	}
+	a.native, e = newNativeBridge(nativeRoot)
+	if e != nil {
+		return e
+	}
+	// Import a completed clientsTable upload even if the previous process
+	// exited before the next polling tick. Never replay a pending syncconf.
+	a.readNativeName()
+	peers, e = a.s.all()
+	if e != nil {
+		return e
+	}
+	if e = a.native.publish(a.c, a.keys["public"], peers, true); e != nil {
+		return e
+	}
+	nativeStopped := make(chan struct{})
+	go a.monitorNative(monitorCtx, nativeStopped)
+	defer func() { cancelMonitor(); <-nativeStopped }()
 	a.started = time.Now()
 	metrics, err := serveMetrics(a)
 	if err != nil {
@@ -568,6 +604,7 @@ func (a *agent) serveDevice() error {
 	defer metrics.Close()
 	mux := http.NewServeMux()
 	a.registerConfigBackup(mux)
+	mux.HandleFunc("POST /native-sync", a.nativeSync)
 	mux.HandleFunc("GET /relay-target", func(w http.ResponseWriter, _ *http.Request) {
 		a.mu.Lock()
 		defer a.mu.Unlock()

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 )
 
 var agentRoutes = []string{
+	"GET /api/v1/native-admin",
 	"GET /api/v1/warp", "PUT /api/v1/warp",
 	"GET /api/v1/status", "POST /api/v1/restart", "POST /api/v1/clients", "PATCH /api/v1/clients/{id}", "DELETE /api/v1/clients/{id}", "POST /api/v1/clients/{id}/rotate", "POST /api/v1/clients/{id}/profile",
 }
@@ -66,6 +68,7 @@ type webServer struct {
 	eventsClient *http.Client
 	certClient   *http.Client
 	combinedTLS  bool
+	uiBuild      string
 	updates      *updateManager
 	relays       *relayManager
 	sessions     map[string]webSession
@@ -82,6 +85,17 @@ type webServer struct {
 
 const cookieName = "__Host-awg"
 
+var uiBuildPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func readUIBuild(path string) string {
+	raw, err := os.ReadFile(path)
+	id := strings.TrimSpace(string(raw))
+	if err != nil || !uiBuildPattern.MatchString(id) {
+		return ""
+	}
+	return id
+}
+
 func newWebServer(dir string) *webServer {
 	events := unixClient(eventSocket)
 	events.Timeout = 13 * time.Second
@@ -89,6 +103,7 @@ func newWebServer(dir string) *webServer {
 	certClient.Timeout = 10 * time.Second
 	return &webServer{
 		authDir: dir, backupDir: dir, restoreDir: dir, eventsClient: events, certClient: certClient, updates: newUpdateManager(dir),
+		uiBuild:  readUIBuild("/web/ui-build"),
 		relays:   newRelayManager(dir),
 		sessions: map[string]webSession{}, rates: map[string]rate{}, loginGate: make(chan struct{}, 1),
 	}
@@ -139,6 +154,10 @@ func probeCertificate(addr string, config *tls.Config) certificateInfo {
 }
 func (s *webServer) proxy(client *http.Client) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Pattern == "GET /api/v1/native-admin" && !s.combinedTLS && r.TLS == nil {
+			failure(w, http.StatusForbidden, "Недостаточно прав")
+			return
+		}
 		if r.URL.RawPath != "" || strings.ContainsAny(r.URL.Path, "?#%\\") {
 			failure(w, 400, "Некорректный адрес")
 			return
@@ -224,6 +243,11 @@ func (s *webServer) proxy(client *http.Client) http.HandlerFunc {
 			v["certStatus"] = cert.status
 			v["certStaging"] = cert.staging
 			v["composeProject"] = os.Getenv("AWG_COMPOSE_PROJECT")
+			if s.uiBuild != "" {
+				v["uiBuild"] = s.uiBuild
+			} else {
+				delete(v, "uiBuild")
+			}
 			respond(w, 200, v)
 			return
 		}
@@ -268,7 +292,7 @@ func (s *webServer) handler() http.Handler {
 		s.apiTime.Add(time.Since(start).Microseconds())
 		s.apiCalls.Add(1)
 	})
-	public.HandleFunc("GET /{$}", panelIndex("/web/index.html", os.Getenv("AWG_UI_LANG")))
+	public.HandleFunc("GET /{$}", panelIndex("/web/index.html", os.Getenv("AWG_UI_LANG"), s.uiBuild))
 	public.HandleFunc("GET /health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) })
 	static := http.NewServeMux()
 	static.Handle("GET /", http.FileServer(http.Dir("/web")))
@@ -280,6 +304,9 @@ func (s *webServer) handler() http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Cache-Control", "no-store")
+		if s.uiBuild != "" {
+			h.Set("X-AWG-UI-Build", s.uiBuild)
+		}
 		public.ServeHTTP(w, r)
 	})
 }

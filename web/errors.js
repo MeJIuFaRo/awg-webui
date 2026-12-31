@@ -30,6 +30,8 @@
     ['Новый пароль совпадает с текущим','The new password matches the current password'],
     ['Ошибка чтения хранилища','Could not read the data store'],
     ['Клиент не найден','Client not found'],
+    ['Закрытый ключ клиента хранится в AmneziaVPN','The client private key is in AmneziaVPN'],
+    ['Управление через AmneziaVPN недоступно','Management via AmneziaVPN is unavailable'],
     ['Не удалось отозвать доступ','Could not revoke access'],
     ['Укажите имя до 64 символов','Enter a name of up to 64 characters'],
     ['Имя уже занято','This name is already in use'],

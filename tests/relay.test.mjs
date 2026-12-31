@@ -362,7 +362,7 @@ test('relay API forbids moderator administration, redirects and raw SSH error ou
   let admin = false;
   const calls = [];
   const api = runInNewContext(app.slice(app.indexOf('function localizedError('),app.indexOf('function bytes('))+'api', {
-    AWGRelays:relays, requests:new AbortController(),isAdmin:()=>admin,tr:(ru,en)=>en,
+    AWGRelays:relays, state:{},requests:new AbortController(),isAdmin:()=>admin,tr:(ru,en)=>en,
     async fetch(path,options) {
       calls.push({path,options});
       return {ok:path.endsWith('relay-options'),status:400,json:async()=>({error:'secret SSH output'})};

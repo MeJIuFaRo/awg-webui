@@ -201,6 +201,8 @@ func run() error {
 		return launchCollector(os.Args[1])
 	}
 	switch strings.Join(os.Args[1:], " ") {
+	case "native-sync":
+		return syncFromNativeApp()
 	case "agent":
 		loglevel.Start()
 		if err := initializeAgent(); err != nil {

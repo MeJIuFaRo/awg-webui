@@ -34,6 +34,7 @@ jobs:
           python3 -B tests/check_compose.py
           bash -n deploy/unbound.sh
           sh -n app/relay_remote.sh
+          sh -n deploy/native-awg.sh
           python3 -B -m unittest discover -s tests -p 'test_*.py'
           bash tests/test_release_publish.sh
       - name: Validate release packaging without publishing

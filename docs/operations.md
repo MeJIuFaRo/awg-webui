@@ -135,7 +135,11 @@ dig @172.29.172.254 example.org A +tcp
 
 Повторный запуск с пустым или неизменившимся `WEB_PASSWORD` сохраняет пароль, заданный в панели. Изменение `WEB_USERNAME` переименовывает только исходного администратора. При совпадении логина с другой записью `web` остановится без перезаписи данных.
 
-Ключи сервера хранятся открыто в `awg_data/identity`, ключи клиентов — в SQLite в `awg_data/state`.
+Ключи сервера хранятся открыто в `awg_data/identity`. В SQLite в `awg_data/state` хранятся ключи клиентов, созданных через панель. Для клиента, добавленного через AmneziaVPN, закрытый ключ остаётся на устройстве, где приложение создало профиль. Восстановление архива сохраняет доступ такого клиента, но для повторной выдачи профиля из панели потребуется обновить ключи.
+
+Для [управления сервером](guide.md#управление-из-мобильного-приложения-amneziavpn) мобильное приложение AmneziaVPN подключается к хосту по SSH и использует SCP, `sudo` и Docker. В контейнере `amnezia-awg2` агент формирует рабочие файлы `/opt/amnezia/awg` в каталоге `awg_data/native`. Изменения клиентов агент переносит в SQLite. При конфликте с изменениями из панели обновите список в приложении и повторите операцию. Во время восстановления из архива дождитесь завершения операции. Не редактируйте рабочие файлы вручную.
+
+Команда `awg syncconf awg0` с подстановкой процесса в Bash в этом контейнере предназначена для AmneziaVPN. Агент проверяет снимок конфигурации и принимает за один вызов добавление или отзыв одного клиента. Управляйте самими контейнерами через Compose. Удаление или переустановка протоколов из приложения может нарушить работу панели.
 
 После восстановления через панель активные параметры VPN и ключи сервера сохраняются в таблице `restored_server` той же базы. Изменения параметров в Compose при следующем запуске имеют приоритет. DNS-списки, политика и исключения сохраняются в `awg_data/dnsdata`. Не публикуйте содержимое томов, `.env`, вывод `docker compose config` и архивы.
 
@@ -149,7 +153,7 @@ dig @172.29.172.254 example.org A +tcp
 
 | Том | Подкаталоги | Назначение |
 | --- | --- | --- |
-| `awg_data` | `identity`, `state`, `dnsdata`, `agentrun`, `dnsrun`, `proxy`, `metrics` | Ключи и параметры VPN, клиенты, DNS, адрес прокси, сокеты и показатели AWG |
+| `awg_data` | `identity`, `state`, `dnsdata`, `agentrun`, `dnsrun`, `proxy`, `metrics`, `native` | Ключи и параметры VPN, клиенты, DNS, адрес прокси, сокеты, показатели AWG и рабочие файлы AmneziaVPN |
 | `web_data` | `auth`, `auth-key`, `certificates`, `caddy_config`, `restore` | Доступ к панели, ключ начального пароля, TLS, настройки Caddy и состояние восстановления |
 | `events_data` | `events`, `traffic`, `eventrun`, `panel_addresses`, `logging`, `port-run` | Журнал, настройки времени, история трафика, локальные адреса панели и служебные сокеты |
 | `warp_data` | `wgcf-state`, `masque-account`, `masque-cache`, `warp-control` | Регистрации WARP, кеш пакета MASQUE и управляющий сокет |
@@ -283,7 +287,7 @@ sudo docker compose ps -a
 
 Полная копия включает `.env`, ключи, базу клиентов с UDP-портом, учётные записи и ключ начального пароля, настройки DNS, TLS и конфигурацию Caddy, регистрации WARP, журнал и историю трафика. В `events_data/traffic` хранятся исходные точки за 12 часов и поминутные сводки за 30 дней. Если в `warp_data/masque-cache` есть проверенный установочный пакет, он также попадает в архив.
 
-Скрипты работают на локальном Linux-хосте с Python 3.8 или новее и Docker Engine в обычном режиме с сокетом `/var/run/docker.sock`. Нужны права root, стандартное имя проекта `awg-webui` и локальные тома Docker без дополнительных параметров драйвера. Запускайте команды из каталога Compose. Если установили панель из двух файлов, сохраните [backup.sh](https://raw.githubusercontent.com/MeJIuFaRo/awg-webui/v0.9.7/scripts/backup.sh) и [restore.sh](https://raw.githubusercontent.com/MeJIuFaRo/awg-webui/v0.9.7/scripts/restore.sh) от установленного выпуска в подкаталоге `scripts`. Ссылки ведут на v0.9.7.
+Скрипты работают на локальном Linux-хосте с Python 3.8 или новее и Docker Engine в обычном режиме с сокетом `/var/run/docker.sock`. Нужны права root, стандартное имя проекта `awg-webui` и локальные тома Docker без дополнительных параметров драйвера. Запускайте команды из каталога Compose. Если установили панель из двух файлов, сохраните [backup.sh](https://raw.githubusercontent.com/MeJIuFaRo/awg-webui/v0.9.8/scripts/backup.sh) и [restore.sh](https://raw.githubusercontent.com/MeJIuFaRo/awg-webui/v0.9.8/scripts/restore.sh) от установленного выпуска в подкаталоге `scripts`. Ссылки ведут на v0.9.8.
 
 Скрипты читают и восстанавливают файлы томов напрямую. На время копирования службы останавливаются, активные соединения прерываются. После завершения скрипт запускает ранее работавшие службы. Если останавливаете службы сами, используйте `docker compose stop`, чтобы скрипт мог сверить подключённые тома с действующим Compose. Архив содержит секреты и ключи TLS, храните его на защищённом носителе.
 
@@ -379,7 +383,7 @@ docker compose ps -a
 
 Манифест [deploy/release.json](../deploy/release.json) хранит номер версии и SHA-256 образов выпуска. Начиная с v0.9.3 скрипт упаковки проверяет пять собственных образов, ссылки на них и состав шести служб. В комплект копируется корневой `docker-compose.yaml` со ссылками `:latest` на все пять образов. Службы `web` и `events` используют один образ.
 
-Для воспроизведения конкретной версии используйте Compose из соответствующего выпуска и закрепите все пять образов по тегу или SHA-256 из его манифеста. [Манифест v0.9.7](https://github.com/MeJIuFaRo/awg-webui/blob/v0.9.7/deploy/release.json) · [Манифест v0.9.6](https://github.com/MeJIuFaRo/awg-webui/blob/v0.9.6/deploy/release.json) · [Манифест v0.9.5](https://github.com/MeJIuFaRo/awg-webui/blob/v0.9.5/deploy/release.json) · [Манифест v0.9.4](https://github.com/MeJIuFaRo/awg-webui/blob/v0.9.4/deploy/release.json) · [Манифест v0.9.3](https://github.com/MeJIuFaRo/awg-webui/blob/v0.9.3/deploy/release.json)
+Для воспроизведения конкретной версии используйте Compose из соответствующего выпуска и закрепите все пять образов по тегу или SHA-256 из его манифеста. [Манифест v0.9.8](https://github.com/MeJIuFaRo/awg-webui/blob/v0.9.8/deploy/release.json) · [Манифест v0.9.7](https://github.com/MeJIuFaRo/awg-webui/blob/v0.9.7/deploy/release.json) · [Манифест v0.9.6](https://github.com/MeJIuFaRo/awg-webui/blob/v0.9.6/deploy/release.json) · [Манифест v0.9.5](https://github.com/MeJIuFaRo/awg-webui/blob/v0.9.5/deploy/release.json) · [Манифест v0.9.4](https://github.com/MeJIuFaRo/awg-webui/blob/v0.9.4/deploy/release.json) · [Манифест v0.9.3](https://github.com/MeJIuFaRo/awg-webui/blob/v0.9.3/deploy/release.json)
 
 Для воспроизведения v0.9.2 используйте Compose из этого выпуска и тег `v0.9.2` или соответствующие SHA-256 четырёх образов из [манифеста v0.9.2](https://github.com/MeJIuFaRo/awg-webui/blob/v0.9.2/deploy/release.json). Для DNS-резолвера оставьте `mvance/unbound:1.22.0`.
 

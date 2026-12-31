@@ -46,7 +46,7 @@
     </dl>`;
   }
 
-  function render({view, head, icon, esc, showModal, toast, reportError, signal, expire, onRestored}) {
+  function render({view, head, icon, esc, showModal, toast, reportError, signal, expire, unauthorized, onRestored}) {
     const exportLabel = tr('Скачать архив .tar','Download .tar archive');
     const markup = head(tr('УПРАВЛЕНИЕ СЕРВЕРОМ','SERVER MANAGEMENT'), tr('Резервные копии','Backups'),
       tr('Скачайте настройки сервера или восстановите их из архива AWG.','Download your server settings or restore them from an AWG archive.')) + `
@@ -105,9 +105,9 @@
     const active = AbortSignal.any([signal, page.signal]);
     let checking, selected, confirmation, exporting, chosenFile;
 
-    function checkSession(status) {
+    function checkSession(status, build) {
       if (status !== 401) return;
-      expire();
+      unauthorized(build);
       throw new DOMException(tr('Сессия завершена','Session expired'), 'AbortError');
     }
 
@@ -126,7 +126,7 @@
         throw new Error(tr('Нет связи с сервером','Could not reach the server'));
       }
       requestSignal.throwIfAborted();
-      checkSession(response.status);
+      checkSession(response.status, response.headers?.get('X-AWG-UI-Build'));
       if (!response.ok) {
         const data = await response.json().catch(() => null);
         requestSignal.throwIfAborted();
@@ -174,7 +174,7 @@
         signal.removeEventListener('abort', abort);
       }
       signal.throwIfAborted();
-      checkSession(xhr.status);
+      checkSession(xhr.status, xhr.getResponseHeader('X-AWG-UI-Build'));
       const data = xhr.response;
       if (xhr.status !== 200) throw new Error(serverError(data, xhr.status));
       if (data?.ok !== true || typeof data.accountsReplaced !== 'boolean') throw new Error(invalid());

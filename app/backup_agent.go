@@ -24,15 +24,17 @@ type serverRecord struct {
 }
 
 type clientRecord struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	IP      string `json:"ip"`
-	Enabled bool   `json:"enabled"`
-	Filter  bool   `json:"filter"`
-	Warp    bool   `json:"warp"`
-	Private string `json:"privateKey"`
-	Public  string `json:"publicKey"`
-	PSK     string `json:"presharedKey"`
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	IP           string `json:"ip"`
+	Enabled      bool   `json:"enabled"`
+	Filter       bool   `json:"filter"`
+	Warp         bool   `json:"warp"`
+	Private      string `json:"privateKey"`
+	Public       string `json:"publicKey"`
+	PSK          string `json:"presharedKey"`
+	ExternalKey  bool   `json:"externalKey,omitempty"`
+	AdminProfile bool   `json:"adminProfile,omitempty"`
 }
 
 type vpnRecord struct {
@@ -52,7 +54,7 @@ type vpnSummary struct {
 func (a *agent) vpnRecord(peers []peer) vpnRecord {
 	data := vpnRecord{Server: serverRecord{a.c, a.keys["private"], a.keys["public"]}, Clients: make([]clientRecord, len(peers)), WarpEnabled: a.warp.Enabled}
 	for i, p := range peers {
-		data.Clients[i] = clientRecord{p.ID, p.Name, p.IP, p.Enabled, p.Filter, p.Warp, p.Private, p.Public, p.PSK}
+		data.Clients[i] = clientRecord{p.ID, p.Name, p.IP, p.Enabled, p.Filter, p.Warp, p.Private, p.Public, p.PSK, p.ExternalKey, p.AdminProfile}
 	}
 	return data
 }
@@ -140,7 +142,7 @@ func (data *vpnRecord) validate(live config) ([]peer, error) {
 	peers := make([]peer, 0, len(data.Clients))
 	for i, r := range data.Clients {
 		ip, err := netip.ParseAddr(r.IP)
-		if err != nil || !subnet.Contains(ip) || ip == subnet.Addr() || !subnet.Contains(ip.Next()) || !archiveID.MatchString(r.ID) || !validName(r.Name) || !validPeerKeys(r.Private, r.Public, r.PSK) {
+		if err != nil || !subnet.Contains(ip) || ip == subnet.Addr() || !subnet.Contains(ip.Next()) || !archiveID.MatchString(r.ID) || !validName(r.Name) || r.AdminProfile && !r.ExternalKey || !validClientKeys(r.Private, r.Public, r.PSK, r.ExternalKey) {
 			return nil, fmt.Errorf("некорректная запись клиента №%d", i+1)
 		}
 		for _, v := range []string{"id/" + r.ID, "ip/" + r.IP, "name/" + foldedAccountName(r.Name), "key/" + r.Public} {
@@ -149,7 +151,7 @@ func (data *vpnRecord) validate(live config) ([]peer, error) {
 			}
 			seen[v] = true
 		}
-		peers = append(peers, peer{ID: r.ID, Name: r.Name, IP: r.IP, Enabled: r.Enabled, Filter: r.Filter, Warp: r.Warp, Private: r.Private, Public: r.Public, PSK: r.PSK})
+		peers = append(peers, peer{ID: r.ID, Name: r.Name, IP: r.IP, Enabled: r.Enabled, Filter: r.Filter, Warp: r.Warp, Private: r.Private, Public: r.Public, PSK: r.PSK, ExternalKey: r.ExternalKey, AdminProfile: r.AdminProfile})
 	}
 	return peers, nil
 }
@@ -307,6 +309,7 @@ func (a *agent) replaceVPN(data vpnRecord, peers []peer, apply func(vpnRecord, [
 	}
 	a.c = data.Server.Config
 	a.keys["private"], a.keys["public"] = data.Server.Private, data.Server.Public
+	a.publishNative(peers, true)
 	return nil
 }
 
@@ -359,7 +362,7 @@ func readVPN(r io.Reader) (vpnRecord, error) {
 				}
 				var c clientRecord
 				var enabled, filter, warp *bool
-				err := decodeAccountBackupObject(raw, map[string]any{"id": &c.ID, "name": &c.Name, "ip": &c.IP, "privateKey": &c.Private, "publicKey": &c.Public, "presharedKey": &c.PSK, "enabled": &enabled, "filter": &filter, "warp": &warp})
+				err := decodeAccountBackupObject(raw, map[string]any{"id": &c.ID, "name": &c.Name, "ip": &c.IP, "privateKey": &c.Private, "publicKey": &c.Public, "presharedKey": &c.PSK, "enabled": &enabled, "filter": &filter, "warp": &warp, "externalKey": &c.ExternalKey, "adminProfile": &c.AdminProfile}, "externalKey", "adminProfile")
 				if err != nil || enabled == nil || filter == nil || warp == nil {
 					return data, errArchive
 				}
@@ -380,8 +383,39 @@ func readVPN(r io.Reader) (vpnRecord, error) {
 }
 
 func (a *agent) registerConfigBackup(mux *http.ServeMux) {
+	for _, action := range []string{"freeze", "thaw"} {
+		mux.HandleFunc("POST /backup/"+action, func(w http.ResponseWriter, _ *http.Request) {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if a.native == nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			guard := backupServices{guardDir: a.native.dir}
+			var err error
+			if action == "freeze" {
+				a.readNativeName()
+				err = guard.markRestore()
+			} else if restoreInProgress(a.native.dir) {
+				// Discard any uploads attempted while the guard was held.
+				var peers []peer
+				if peers, err = a.s.all(); err == nil {
+					err = a.native.publish(a.c, a.keys["public"], peers, true)
+				}
+				if err == nil {
+					err = guard.clearRestoreMarker()
+				}
+			}
+			if err != nil {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}
 	mux.HandleFunc("GET /backup", func(w http.ResponseWriter, r *http.Request) {
 		a.mu.Lock()
+		a.readNativeName()
 		peers, err := a.s.all()
 		data := a.vpnRecord(peers)
 		a.mu.Unlock()

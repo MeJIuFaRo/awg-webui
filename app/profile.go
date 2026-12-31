@@ -51,6 +51,24 @@ func connectionLink(payload object) string {
 	return "vpn://" + base64.RawURLEncoding.EncodeToString(b.Bytes())
 }
 
+func awgServerSettings(c config) object {
+	subnet := netip.MustParsePrefix(c.Subnet)
+	server := object{"port": strconv.Itoa(c.Port), "protocol_version": "3.1", "transport_proto": "udp", "subnet_address": subnet.Addr().String(), "subnet_cidr": strconv.Itoa(subnet.Bits())}
+	for k, v := range c.Params {
+		server[k] = v
+	}
+	return server
+}
+
+// AmneziaVPN creates an independent peer on first use of an admin profile.
+// Only the browser adds SSH credentials. No server or peer private key,
+// last_config or Relay override belongs in this template.
+func nativeAdminTemplate(c config) object {
+	return object{"format_version": 1, "description": "AWG " + c.Host, "hostName": c.Host,
+		"dns1": c.DNS, "defaultContainer": "amnezia-awg2",
+		"containers": []object{{"container": "amnezia-awg2", "awg": awgServerSettings(c)}}}
+}
+
 func profile(c config, serverPub string, p peer) object {
 	host, port := c.Host, c.Port
 	if c.Cascade != "" {
@@ -60,11 +78,9 @@ func profile(c config, serverPub string, p peer) object {
 		port = c.CascadePort
 	}
 	native := fmt.Sprintf("[Interface]\nAddress = %s/32\nDNS = %s\nMTU = %d\nPrivateKey = %s\n%s\n[Peer]\nPublicKey = %s\nPresharedKey = %s\nAllowedIPs = %s\nEndpoint = %s:%d\nPersistentKeepalive = %s\n", p.IP, c.DNS, c.MTU, p.Private, params(c, false), serverPub, p.PSK, c.Allowed, host, port, c.Keepalive)
-	subnet := netip.MustParsePrefix(c.Subnet)
-	server := object{"port": strconv.Itoa(c.Port), "protocol_version": "3.1", "transport_proto": "udp", "subnet_address": subnet.Addr().String(), "subnet_cidr": strconv.Itoa(subnet.Bits())}
+	server := awgServerSettings(c)
 	client := object{"config": native, "hostName": c.Host, "port": c.Port, "client_ip": p.IP, "client_priv_key": p.Private, "client_pub_key": p.Public, "server_pub_key": serverPub, "psk_key": p.PSK, "clientId": p.Public, "allowed_ips": strings.Split(c.Allowed, ","), "persistent_keep_alive": c.Keepalive, "mtu": strconv.Itoa(c.MTU)}
 	for k, v := range c.Params {
-		server[k] = v
 		client[k] = v
 	}
 	for _, m := range []object{server, client} {
