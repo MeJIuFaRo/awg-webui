@@ -62,7 +62,7 @@
   function lift(node, on) {
     // The global canvas also draws the speed test. Keep it and any prior
     // notices below credential dialogs, including when a field gains focus.
-    if (on && dialog.querySelector('sakuga-input[type=password],#relay-auth')) on=false;
+    if (on && dialog.querySelector('sakuga-input[type=password],#relay-auth,#native-admin-warning,.native-admin-result')) on=false;
     if (!node.showPopover) return;
     if (on && !node.hasAttribute('popover')) {
       node.setAttribute('popover','manual');

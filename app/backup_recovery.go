@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -76,6 +77,35 @@ func (b backupServices) clearRestoreMarker() error {
 	return syncFolder(b.guardDir)
 }
 
+// Each volume has a single writer. Mirror the guard on the AWG volume
+// using the existing private socket, without sharing the rollback archive.
+func (b backupServices) nativeBarrier(action string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://local/backup/"+action, nil)
+	if err != nil {
+		return err
+	}
+	res, err := b.agent.Do(req)
+	if err != nil {
+		return errors.New("нет ответа от службы VPN")
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusNoContent {
+		return errors.New("не удалось согласовать восстановление со службой VPN")
+	}
+	return nil
+}
+
+func (b backupServices) resumeChanges() error {
+	if restoreInProgress(b.guardDir) {
+		if err := b.nativeBarrier("thaw"); err != nil {
+			return err
+		}
+	}
+	return b.clearRestoreMarker()
+}
+
 // The previous settings must survive a web process crash between updates
 // to the DNS and AWG sockets. Only a fully synced archive becomes pending.
 func (b backupServices) journal(accounts bool) string {
@@ -147,6 +177,9 @@ func (b backupServices) recover(s *webServer) error {
 		if err := b.markRestore(); err != nil {
 			return err
 		}
+		if err := b.nativeBarrier("freeze"); err != nil {
+			return err
+		}
 	}
 	for _, include := range []bool{false, true} {
 		path := b.journal(include)
@@ -195,5 +228,5 @@ func (b backupServices) recover(s *webServer) error {
 	if err := discardStagedBootstrap(s.authDir); err != nil {
 		return err
 	}
-	return b.clearRestoreMarker()
+	return b.resumeChanges()
 }

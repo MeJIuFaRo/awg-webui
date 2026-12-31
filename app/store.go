@@ -24,6 +24,8 @@ type peer struct {
 	Enabled              bool   `json:"enabled"`
 	Filter               bool   `json:"filter"`
 	Warp                 bool   `json:"warp"`
+	ExternalKey          bool   `json:"externalKey,omitempty"`
+	AdminProfile         bool   `json:"adminProfile,omitempty"` // Display only. Never grants a panel role or SSH access.
 	Handshake            int64  `json:"handshake"`
 	EndpointIP           string `json:"endpointIp,omitempty"`
 	EndpointPublic       bool   `json:"endpointPublic,omitempty"`
@@ -95,7 +97,16 @@ func initStore(db *sql.DB, path, master string) error {
 	if _, err = tx.Exec(`CREATE TABLE IF NOT EXISTS warp_exempt (id TEXT PRIMARY KEY);
 		CREATE TABLE IF NOT EXISTS warp_settings (id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL, consent INTEGER NOT NULL);
 		INSERT OR IGNORE INTO warp_settings VALUES(1,0,0);
-		CREATE TRIGGER IF NOT EXISTS cleanup_warp AFTER DELETE ON clients BEGIN DELETE FROM warp_exempt WHERE id=OLD.id; END;`); err != nil {
+		CREATE TRIGGER IF NOT EXISTS cleanup_warp AFTER DELETE ON clients BEGIN DELETE FROM warp_exempt WHERE id=OLD.id; END;
+		CREATE TABLE IF NOT EXISTS native_profiles (id TEXT PRIMARY KEY, admin INTEGER NOT NULL);
+		CREATE TRIGGER IF NOT EXISTS cleanup_native AFTER DELETE ON clients BEGIN DELETE FROM native_profiles WHERE id=OLD.id; END;`); err != nil {
+		return err
+	}
+	// Older app clients have only their current name. Classify them once,
+	// recording negatives too so a later rename cannot change the label.
+	if _, err = tx.Exec(`INSERT OR IGNORE INTO native_profiles(id,admin)
+		SELECT id, name GLOB 'Admin [[]?*[]]' OR name GLOB 'Admin [[]?*[]] ([0-9]*)'
+		FROM clients WHERE private_key=''`); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -116,6 +127,17 @@ func validPeerKeys(private, public, psk string) bool {
 	}
 	raw, err = encoding.DecodeString(psk)
 	return err == nil && len(raw) == 32
+}
+
+// The native AmneziaVPN client generates the key pair on the phone and
+// sends only the public key to the host. Never invent a private key for it.
+func validClientKeys(private, public, psk string, external bool) bool {
+	if !external {
+		return validPeerKeys(private, public, psk)
+	}
+	_, publicOK := decodeKey(public)
+	_, pskOK := decodeKey(psk)
+	return private == "" && publicOK && pskOK
 }
 
 // Only legacy rows need AES-GCM. Stream into a different table to keep memory
@@ -182,7 +204,8 @@ func migratePeerKeys(tx *sql.Tx, master string) error {
 
 func (s *store) all() ([]peer, error) {
 	rows, e := s.db.Query(`SELECT id,name,ip,enabled,filter,private_key,public_key,preshared_key,
-		id NOT IN (SELECT id FROM warp_exempt) FROM clients ORDER BY rowid`)
+		id NOT IN (SELECT id FROM warp_exempt), id IN (SELECT id FROM native_profiles WHERE admin=1)
+		FROM clients ORDER BY rowid`)
 	if e != nil {
 		return nil, e
 	}
@@ -190,16 +213,17 @@ func (s *store) all() ([]peer, error) {
 	list := []peer{}
 	for rows.Next() {
 		var p peer
-		if e = rows.Scan(&p.ID, &p.Name, &p.IP, &p.Enabled, &p.Filter, &p.Private, &p.Public, &p.PSK, &p.Warp); e != nil {
+		if e = rows.Scan(&p.ID, &p.Name, &p.IP, &p.Enabled, &p.Filter, &p.Private, &p.Public, &p.PSK, &p.Warp, &p.AdminProfile); e != nil {
 			return nil, e
 		}
+		p.ExternalKey = p.Private == ""
 		list = append(list, p)
 	}
 	return list, rows.Err()
 }
 
 func (s *store) save(tx *sql.Tx, p peer) error {
-	if !validPeerKeys(p.Private, p.Public, p.PSK) {
+	if p.AdminProfile && !p.ExternalKey || !validClientKeys(p.Private, p.Public, p.PSK, p.ExternalKey) {
 		return errors.New("invalid client keys")
 	}
 	_, e := tx.Exec(`INSERT INTO clients(id,name,ip,enabled,filter,private_key,public_key,preshared_key)
@@ -207,6 +231,14 @@ func (s *store) save(tx *sql.Tx, p peer) error {
 		name=excluded.name, enabled=excluded.enabled, filter=excluded.filter,
 		private_key=excluded.private_key, public_key=excluded.public_key, preshared_key=excluded.preshared_key`,
 		p.ID, p.Name, p.IP, p.Enabled, p.Filter, p.Private, p.Public, p.PSK)
+	if e != nil {
+		return e
+	}
+	if p.ExternalKey {
+		_, e = tx.Exec("INSERT OR REPLACE INTO native_profiles(id,admin) VALUES(?,?)", p.ID, p.AdminProfile)
+	} else {
+		_, e = tx.Exec("DELETE FROM native_profiles WHERE id=?", p.ID)
+	}
 	if e != nil {
 		return e
 	}
@@ -218,6 +250,8 @@ func (s *store) save(tx *sql.Tx, p peer) error {
 	return e
 }
 func (p *peer) rotate() {
+	p.ExternalKey = false
+	p.AdminProfile = false
 	p.Private, p.Public = keyPair()
 	p.PSK = base64.StdEncoding.EncodeToString(randomBytes(32))
 }

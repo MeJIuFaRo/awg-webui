@@ -66,6 +66,7 @@ type backupHTTPSocket struct {
 	dns                  bool
 	calls, rejectWrites  int
 	restoreHost          []bool
+	frozen               bool
 }
 
 func (s *backupHTTPSocket) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -78,6 +79,12 @@ func (s *backupHTTPSocket) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	w := httptest.NewRecorder()
 	switch r.Method + " " + r.URL.Path {
+	case "POST /backup/freeze", "POST /backup/thaw":
+		if s.dns {
+			return nil, errors.New("unexpected DNS barrier")
+		}
+		s.frozen = r.URL.Path == "/backup/freeze"
+		w.WriteHeader(http.StatusNoContent)
 	case "GET /backup":
 		w.Write(s.live)
 	case "POST /backup/validate", "POST /backup/restore":
@@ -166,6 +173,9 @@ func (f *backupHTTPFixture) upload(t *testing.T, op string, data []byte, status 
 
 func (f *backupHTTPFixture) checkClean(t *testing.T) {
 	t.Helper()
+	if f.agent.frozen {
+		t.Fatal("native operations remain blocked")
+	}
 	for _, dir := range []string{f.services.dir, f.services.guardDir} {
 		if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
 			t.Fatalf("unexpected files in the restore directories: %v, %v", files, err)
@@ -375,7 +385,7 @@ func TestBackupHTTPFailedRollbackPausesChanges(t *testing.T) {
 	f.agent.live, f.dns.live = f.agent.local, f.dns.local
 	f.agent.rejectWrites = 2 // both the restore and its compensation fail
 	f.upload(t, "restore", data, 500, true, true)
-	if !restoreInProgress(f.services.guardDir) || !f.services.pendingRestore() {
+	if !restoreInProgress(f.services.guardDir) || !f.services.pendingRestore() || !f.agent.frozen {
 		t.Fatal("collector barrier or retry journal missing")
 	}
 	calls := f.agent.calls + f.dns.calls

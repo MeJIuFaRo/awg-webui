@@ -1,0 +1,40 @@
+#native-admin-settings {grid-column:1/-1;min-width:0}
+#native-admin-settings .form-error:not(:empty) {margin:0 0 12px}
+
+#modal-form:has(.native-admin-result) {grid-template-columns:minmax(0,1fr)}
+#modal-form:has(.native-admin-result) .form-error:empty {display:none}
+#modal-form:has(.native-admin-result) .form-actions {margin-top:4px}
+
+.native-admin-fields,.native-admin-result,.native-admin-qr {
+  display:grid;grid-template-columns:minmax(0,1fr);gap:14px;min-width:0;
+}
+.native-admin-pair {display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:14px}
+.native-admin-warning {
+  color:var(--ink);border-inline-start:3px solid var(--red);
+  font:500 12px/1.5 var(--font-body);
+}
+#native-admin-secret[type=file] {
+  min-width:0;width:100%;padding:8px;border:1px solid var(--line);border-radius:9px;
+  background:var(--surface-alt);color:var(--ink);font:500 12px/1.4 var(--font-body);
+}
+#native-admin-secret::file-selector-button {
+  margin-inline-end:8px;padding:5px 8px;border:1px solid var(--line);border-radius:6px;
+  background:var(--surface);color:var(--ink);font:800 12px var(--font-heading);cursor:pointer;
+}
+.native-admin-actions {display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.native-admin-actions sakuga-button {min-width:0;max-width:100%}
+.native-admin-actions sakuga-button::part(button) {
+  display:flex;align-items:center;justify-content:center;gap:7px;min-height:44px;width:100%;
+  padding:8px 11px;white-space:normal;overflow-wrap:anywhere;font:800 12px/1.35 var(--font-heading);
+}
+.native-admin-actions sakuga-button svg {flex:none;width:16px;height:16px}
+.native-admin-qr {justify-items:center;gap:9px;text-align:center}
+.native-admin-qr img {
+  display:block;width:min(100%,340px);aspect-ratio:1;height:auto;padding:6px;
+  background:#fff;border:1px solid var(--line);border-radius:9px;image-rendering:pixelated;
+}
+.native-admin-qr .native-admin-actions {justify-content:center}
+.native-admin-qr [role=status] {min-width:4em;min-height:1em;font:700 12px/1.3 var(--font-body)}
+@media (max-width:390px) {
+  .native-admin-result > .native-admin-actions > sakuga-button {flex:1 1 124px}
+}

@@ -17,7 +17,7 @@ func TestPanelLanguage(t *testing.T) {
 		"": "en", "EN": "en", "RU": "ru", " ru ": "ru", "fr": "en", `ru"><script>`: "en",
 	} {
 		mux := http.NewServeMux()
-		mux.HandleFunc("GET /{$}", panelIndex(index, value))
+		mux.HandleFunc("GET /{$}", panelIndex(index, value, ""))
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest("GET", "/", nil))
 		if w.Code != 200 || w.Header().Get("Content-Language") != want ||

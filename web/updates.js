@@ -212,7 +212,10 @@
 
     function reloadPanel() {
       clearTimeout(reloadTimer);
-      location.reload();
+      reloadTimer=undefined;
+      if (!ctx.reload) return location.reload();
+      if (dialog.open) close();
+      ctx.reload();
     }
 
     async function poll(id) {
@@ -404,6 +407,7 @@
       if (validID(saved)) follow(saved);
     } catch {}
     return {
+      get installing(){return !!watching || busy==='install' || reloadTimer!=null;},
       start(isAdmin) {
         admin = isAdmin;
         sync();

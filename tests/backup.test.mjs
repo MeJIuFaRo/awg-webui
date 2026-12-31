@@ -34,7 +34,7 @@ function backups() {
     error:message => english ? 'Translated ' + message : message
   }};
   runInNewContext(source,{
-    window, AbortSignal, AbortController, HTMLElement:class {}, customElements:{define(){}},
+    window, AbortSignal, AbortController, DOMException, HTMLElement:class {}, customElements:{define(){}},
     AWGFields:{bind(){}},
     document:{
       body:{append(){}},
@@ -49,7 +49,10 @@ function backups() {
       return new Promise(resolve => requests.push({path,signal,resolve}));
     }
   });
-  const ctx = {view,head:() => '',icon:() => '',signal:session.signal,reportError:e => errors.push(e.message)};
+  const builds=[];
+  const ctx = {view,head:() => '',icon:() => '',signal:session.signal,
+    reportError:e=>{if(e.name!=='AbortError')errors.push(e.message);},
+    unauthorized:id=>builds.push(id),expire:()=>assert.fail('unexpected account replacement')};
   const save = () => root.querySelector('#backup-export');
   function render(lang) {
     english = lang === 'en';
@@ -57,12 +60,23 @@ function backups() {
   }
   render('ru');
   return {
-    render, save, requests, downloads, blobs, errors,
+    render, save, requests, downloads, blobs, errors, builds,
     start:() => save().dispatchEvent(new Event('click')),
     leave() {root.dispose(); root = null;},
     expire:() => session.abort()
   };
 }
+
+test('a 401 during backup sends the build ID to the same draft guard as other requests',async()=>{
+  const panel=backups();
+  panel.start();
+  const id='b'.repeat(64);
+  panel.requests[0].resolve({status:401,headers:new Map([['X-AWG-UI-Build',id]])});
+  await settle();
+  assert.deepEqual(panel.builds,[id]);
+  assert.deepEqual(panel.downloads,[]);
+  assert.deepEqual(panel.errors,[]);
+});
 
 test('switching languages during backup export downloads the same response once', async () => {
   const panel = backups();

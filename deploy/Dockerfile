@@ -59,6 +59,13 @@ COPY --from=dns-build /dnsd /dnsd
 COPY licenses/ /usr/share/doc/awg-webui/licenses/
 COPY LICENSE docs/THIRD_PARTY_NOTICES.md /usr/share/doc/awg-webui/
 COPY --from=app-build /app /app
+# AmneziaVPN transfers files with docker cp. On a read-only rootfs Docker
+# can write to a mounted volume but not directly to a tmpfs destination.
+RUN mkdir -p /opt /vol/awg_data/native/amnezia/awg /vol/awg_data/native/tmp \
+    && chmod 0700 /vol/awg_data/native /vol/awg_data/native/amnezia /vol/awg_data/native/amnezia/awg /vol/awg_data/native/tmp \
+    && ln -s /vol/awg_data/native/amnezia /opt/amnezia \
+    && mv /tmp /tmp.base && ln -s /vol/awg_data/native/tmp /tmp
+COPY --chmod=0755 deploy/native-awg.sh /usr/local/bin/awg
 # /run is tmpfs. Set up aliases after mounting it and keep legacy socket mounts intact.
 ENTRYPOINT ["/bin/sh", "-ec", "test -d /run/agent || ln -s /vol/awg_control/agentrun /run/agent; test -d /run/dns || ln -s /vol/awg_control/dnsrun /run/dns; test -d /run/metrics || ln -s /vol/awg_data/metrics /run/metrics; exec /app agent"]
 
@@ -88,6 +95,11 @@ COPY licenses/ /usr/share/doc/awg-webui/licenses/
 COPY LICENSE docs/THIRD_PARTY_NOTICES.md /usr/share/doc/awg-webui/
 COPY --from=app-build /app /app
 COPY --chown=10001:10001 web /web
+# Hash the sorted manifest of file digests and relative paths, independent of the release.
+RUN --network=none set -eo pipefail; cd /web; export LC_ALL=C; \
+    find . -type f ! -path ./ui-build ! -path ./release-version -print0 | \
+    sort -z | xargs -0 sha256sum | sha256sum | cut -d ' ' -f1 > ui-build; \
+    grep -Eq '^[0-9a-f]{64}$' ui-build
 # Embed only the GitHub version. Docker tags and the VPN protocol version can differ.
 RUN --network=none --mount=type=bind,source=deploy/release.json,target=/tmp/release.json \
     sed -n 's/^ *"version": *"\(v[0-9][0-9.]*\)".*/\1/p' /tmp/release.json > /web/release-version && \

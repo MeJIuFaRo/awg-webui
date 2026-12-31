@@ -56,7 +56,7 @@ func exportAccounts(dir string) ([]byte, error) {
 
 // Archive objects require exact field names. Duplicate keys are ambiguous
 // and the default JSON struct decoder would silently accept them.
-func decodeAccountBackupObject(raw []byte, fields map[string]any) error {
+func decodeAccountBackupObject(raw []byte, fields map[string]any, optional ...string) error {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	first, err := d.Token()
 	if err != nil || first != json.Delim('{') {
@@ -79,6 +79,9 @@ func decodeAccountBackupObject(raw []byte, fields map[string]any) error {
 	}
 	if _, err := d.Token(); err != nil {
 		return err
+	}
+	for _, name := range optional {
+		delete(fields, name)
 	}
 	if len(fields) != 0 {
 		return errors.New("missing account backup field")

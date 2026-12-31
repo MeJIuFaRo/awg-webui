@@ -4,6 +4,16 @@ html[lang="ru"] #loading [lang="en"],
 
 #login-language { position:absolute; inset:24px 26px auto auto; }
 #login { padding-block-start:max(76px, env(safe-area-inset-top)); }
+#draft-login {
+  border:0;padding:16px;background:transparent;color:var(--ink);
+  max-width:100%;max-height:100dvh;
+}
+#draft-login::backdrop {background:var(--bg)}
+#draft-login .text-link {
+  display:block;margin:14px auto 0;padding:5px;border:0;background:transparent;
+  color:var(--purple);font:800 13px/1.4 var(--font-heading);cursor:pointer;
+}
+body:has(#draft-login[open]) :is(#app,#modal,#login-language,#toasts,.sakuga-fx) {visibility:hidden}
 .account-row:has(.account-language) { align-items:flex-start;flex-wrap:wrap; }
 .account-row:has(.account-language) .account-label { min-width:min(100%,130px); }
 .account-language {
